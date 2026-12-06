@@ -1,0 +1,601 @@
+package com.musicwidget.app
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.widget.Toast
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/** 設定画面の行き先。メインだけが「深さ0」で、戻ると島が出る。 */
+enum class Route(val depth: Int) {
+    MAIN(0),
+    THEME(1),
+    PREPARE(1),
+    PLAYERS(1),
+    USAGE(1),
+
+    /** v3.1.1: 親項目「その他」（リセット・プライバシーポリシー・更新履歴）。 */
+    MISC(1),
+
+    /** v3.1.1: 「その他」の子項目。戻ると MISC へ戻る。 */
+    PRIVACY(2),
+    UPDATES(2),
+    RESET(2)
+}
+
+/**
+ * v2.2-beta: 画面の状態と、これまで MainActivity が持っていた操作をまとめたもの。
+ *
+ * Compose は SharedPreferences を見ていないので、設定を変えたら [revision] を
+ * 1つ進めて、画面が [Look] を読み直す（＝プレビューもウィジェットも更新する）。
+ */
+@Stable
+class AppState(val activity: MainActivity) {
+
+    var route by mutableStateOf(Route.MAIN)
+        private set
+    var sheetOpen by mutableStateOf(false)
+    var style by mutableStateOf(WidgetUpdater.Style.ONE_UI)
+        private set
+    var sizeIndex by mutableIntStateOf(2)
+        private set
+    var revision by mutableIntStateOf(0)
+        private set
+    var liveAlpha by mutableStateOf<Int?>(null)
+    var liveAlphaPercent by mutableStateOf<Int?>(null)
+
+    /** v2.1-beta5: 彩度スライダーを動かしている間の値（0..300）。 */
+    var liveSaturationPercent by mutableStateOf<Int?>(null)
+    var granted by mutableStateOf(false)
+        private set
+    var themeVersion by mutableIntStateOf(0)
+        private set
+
+    /**
+     * v2.1-beta3.0.3: メイン画面のスクロール位置と開いているカード。
+     *
+     * 画面はルートごとに作り直されるので、これを画面の中の remember に
+     * 置いておくと、設定から戻るたびに先頭に戻ってアコーディオンも閉じる。
+     * AppState は Activity と同じ生き物なので、ここに持たせておくと戻っても
+     * 見ていた場所のままになる。
+     */
+    val mainScroll = androidx.compose.foundation.ScrollState(0)
+    var expandedCards by mutableStateOf(setOf("bg"))
+
+    /** メイン画面のカードを開け閉めする（"bg" / "glass" / "text" / M3 の各カード）。 */
+    fun toggleCard(key: String) {
+        expandedCards = if (key in expandedCards) expandedCards - key else expandedCards + key
+    }
+
+    // ------------------------------------------------------------ 画面遷移 --
+
+    fun open(route: Route) {
+        this.route = route
+    }
+
+    fun back() {
+        // v3.1.1: 「その他」の子項目からは、まず親（MISC）へ戻る。
+        route = when (route) {
+            Route.MAIN -> Route.MAIN
+            Route.PRIVACY, Route.UPDATES, Route.RESET -> Route.MISC
+            else -> Route.MAIN
+        }
+    }
+
+    // -------------------------------------------------------------- 再読込 --
+
+    /** onResume / 初回。曲と通知アクセスの状態を取り直す。 */
+    fun refresh() {
+        granted = SessionAccess.hasNotificationAccess(activity)
+        NowPlaying.refreshOrRebind(activity)
+        // v2.1-beta3.0.4: 鳴っていないときは、最後に聴いた曲をプレビューにも出す
+        // （ウィジェットとプレビューが食い違わないように）。
+        NowPlaying.restoreLast(activity)
+        revision++
+        if (granted) scheduleWidgetUpdate()
+    }
+
+    /** prefs を変えたあと: 画面を読み直し、置いてあるウィジェットも塗り直す。 */
+    fun push() {
+        revision++
+        scheduleWidgetUpdate()
+    }
+
+    /**
+     * v3.1-beta8: ウィジェットの塗り直しを 90ms まとめて、裏のスレッドで行う。
+     *
+     * beta7 までは設定を1つ変えるたびに、6サイズ分の RemoteViews（ジャケ写の
+     * ぼかし・文字の実測を含む）を UI スレッドで作っていた。スライダーを動かすと
+     * 1秒間に何十回も走り、プレビューが固まる・チラつく原因になっていた。
+     */
+    private val widgetUpdateHandler = Handler(Looper.getMainLooper())
+    private val widgetExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "widget-update").apply { isDaemon = true }
+    }
+    @Volatile
+    private var widgetUpdatePosted = false
+    private val widgetUpdateTask = Runnable {
+        widgetUpdatePosted = false
+        try {
+            val app = activity.applicationContext
+            widgetExecutor.execute { WidgetUpdater.updateAll(app) }
+        } catch (t: Throwable) {
+            // Activity が終わったあとの依頼は捨てる。
+        }
+    }
+
+    private fun scheduleWidgetUpdate() {
+        if (widgetUpdatePosted) return
+        widgetUpdatePosted = true
+        widgetUpdateHandler.removeCallbacks(widgetUpdateTask)
+        widgetUpdateHandler.postDelayed(widgetUpdateTask, 90L)
+    }
+
+    /** プレビューだけ（スライダーを動かしている間）。 */
+    fun touchPreview(alpha: Int, percent: Int) {
+        liveAlpha = alpha
+        liveAlphaPercent = percent
+    }
+
+    fun clearLiveAlpha() {
+        liveAlpha = null
+        liveAlphaPercent = null
+    }
+
+    /** v2.1-beta5: 彩度スライダーを動かしている間だけ、プレビューに先に見せる。 */
+    fun touchSaturation(percent: Int) {
+        liveSaturationPercent = percent
+    }
+
+    // ------------------------------------------------------------ デザイン --
+
+    fun chooseStyle(next: WidgetUpdater.Style) {
+        if (next == style) return
+        style = next
+        // v3.1-beta10: 下部バーのバネを「タップした瞬間」に走らせる。
+        //
+        // Beta9 まではこの場で NowPlaying.refreshOrRebind（MediaSession の IPC）と
+        // push() を呼んでいたため、クリックのハンドラがその分だけ長く走り、
+        // 次のフレーム（＝バネの開始）が1テンポ遅れていた。状態（style）を先に
+        // 変えて、重い処理は **このフレームを描いた後** に回す。
+        val decor = activity.window?.decorView
+        val follow = Runnable {
+            NowPlaying.refreshOrRebind(activity)
+            push()
+        }
+        if (decor != null) decor.post(follow) else follow.run()
+    }
+
+    fun setSize(index: Int) {
+        sizeIndex = index.coerceIn(0, 5)
+    }
+
+    // -------------------------------------------------------------- 背景 --
+
+    fun setBgMode(mode: String) {
+        WidgetPrefs.setBgMode(activity, mode)
+        val label = activity.getString(
+            if (mode == WidgetPrefs.BG_ALBUM) R.string.bg_album else R.string.bg_standard
+        )
+        val message = if (mode == WidgetPrefs.BG_ALBUM && NowPlaying.albumArt == null) {
+            activity.getString(R.string.bg_album_no_art, label)
+        } else {
+            activity.getString(R.string.bg_changed, label)
+        }
+        toast(message)
+        push()
+    }
+
+    fun setAlpha(percent: Int) {
+        WidgetPrefs.setAlphaPercent(activity, percent)
+        clearLiveAlpha()
+        push()
+    }
+
+    /** v2.1-beta5: ジャケ写ぼかしの彩度（0..300）。 */
+    fun setSaturation(percent: Int) {
+        WidgetPrefs.setBgSaturationPercent(activity, percent)
+        liveSaturationPercent = null
+        revision++
+        WidgetBackground.prewarmAlbumBlur(
+            NowPlaying.albumArt,
+            WidgetPrefs.saturationFactor(percent)
+        )
+        scheduleWidgetUpdate()
+    }
+
+    fun setShowProgress(show: Boolean) {
+        WidgetPrefs.setShowProgress(activity, show)
+        push()
+    }
+
+    fun setGlassTexture(value: String) {
+        WidgetPrefs.setOneUiTexture(activity, value)
+        val message = activity.getString(R.string.glass_texture_changed, glassTextureLabel(value))
+        toast(message)
+        push()
+    }
+
+    fun setOneUiTone(value: String) {
+        WidgetPrefs.setOneUiTone(activity, value)
+        val message = when {
+            value == GlassStyle.TONE_AUTO -> activity.getString(
+                R.string.glass_tone_auto_now,
+                glassToneLabel(
+                    if (SystemTheme.isNight(activity)) GlassStyle.TONE_BLACK else GlassStyle.TONE_WHITE
+                )
+            )
+
+            WidgetPrefs.alphaPercent(activity) == 0 && GlassStyle.isGlass(activity) ->
+                activity.getString(R.string.glass_need_visible, glassSummary())
+
+            else -> activity.getString(R.string.glass_tone_changed, glassToneLabel(value))
+        }
+        toast(message)
+        push()
+    }
+
+    fun setRim(enabled: Boolean) {
+        WidgetPrefs.setGlassRim(activity, enabled)
+        push()
+    }
+
+    fun setLines(lines: Int) {
+        WidgetPrefs.setTitleLines(activity, lines)
+        toast(
+            activity.getString(
+                R.string.title_lines_changed,
+                activity.getString(if (lines == 2) R.string.title_lines_2 else R.string.title_lines_1)
+            )
+        )
+        push()
+    }
+
+    fun setShowArtist(show: Boolean) {
+        WidgetPrefs.setShowArtist(activity, show)
+        toast(
+            activity.getString(
+                R.string.artist_changed,
+                activity.getString(if (show) R.string.artist_on_short else R.string.artist_off_short)
+            )
+        )
+        push()
+    }
+
+    // ----------------------------------------------------------- Material 3 --
+
+    fun setM3Color(value: String) {
+        WidgetPrefs.setM3Color(activity, value)
+        toast(activity.getString(R.string.m3_changed, activity.getString(R.string.m3_color_label), m3ColorLabel(value)))
+        push()
+    }
+
+    fun setM3Container(value: String) {
+        WidgetPrefs.setM3Container(activity, value)
+        toast(activity.getString(R.string.m3_changed, activity.getString(R.string.m3_container_label), m3ContainerLabel(value)))
+        push()
+    }
+
+    fun setM3Art(value: String) {
+        WidgetPrefs.setM3ArtShape(activity, value)
+        toast(activity.getString(R.string.m3_changed, activity.getString(R.string.m3_art_label), m3ArtLabel(value)))
+        push()
+    }
+
+    /** v3.1-beta1: M3 のスタイル。2×2 専用のスタイルは、他のサイズでは標準に落ちる。 */
+    fun setM3Design(value: String) {
+        WidgetPrefs.setM3Design(activity, value)
+        val message = if (!M3Design.supports(value, sizeWidthDp(), sizeTwoRows())) {
+            activity.getString(R.string.design_square_only)
+        } else {
+            activity.getString(R.string.design_changed, m3DesignLabel(value))
+        }
+        toast(message)
+        push()
+    }
+
+    /** v3.1-beta1: M3 の背景色ソース。 */
+    fun setM3BgSource(value: String) {
+        WidgetPrefs.setM3BgSource(activity, value)
+        toast(activity.getString(R.string.m3_bg_changed, m3BgLabel(value)))
+        push()
+    }
+
+    /** v3.1-beta1: 手動カラー（RGB スライダー）。 */
+    fun setM3ManualColor(r: Int, g: Int, b: Int) {
+        val color = (0xFF shl 24) or (r.coerceIn(0, 255) shl 16) or
+            (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
+        WidgetPrefs.setM3ManualColor(activity, color)
+        if (WidgetPrefs.m3BgSource(activity) != M3Background.MANUAL) {
+            WidgetPrefs.setM3BgSource(activity, M3Background.MANUAL)
+        }
+        push()
+    }
+
+    /** いまプレビューしているサイズの幅（dp）。2×2 専用スタイルの判定に使う。 */
+    private fun sizeWidthDp(): Float = when (sizeIndex) {
+        0, 3 -> 170f
+        1, 4 -> 255f
+        else -> 340f
+    }
+
+    private fun sizeTwoRows(): Boolean = sizeIndex >= 3
+
+    fun setM3Button(value: String) {
+        WidgetPrefs.setM3ButtonShape(activity, value)
+        toast(activity.getString(R.string.m3_changed, activity.getString(R.string.m3_button_label), m3ButtonLabel(value)))
+        push()
+    }
+
+    // ---------------------------------------------------------- アプリテーマ --
+
+    fun setThemeMode(value: String) {
+        AppTheme.setMode(activity, value)
+        toast(activity.getString(R.string.m3_changed, activity.getString(R.string.theme_mode_label), modeLabel(value)))
+        // 表示モードは Activity の作り直しで全画面に効く。
+        activity.recreate()
+    }
+
+    fun setThemeColor(value: String) {
+        AppTheme.setColor(activity, value)
+        // v2.1-beta3.0.1: ダイナミック（壁紙連動）は Compose の
+        // dynamicLightColorScheme / dynamicDarkColorScheme が読むので、
+        // Material の DynamicColors（AppCompatActivity 前提）は使わない。
+        themeVersion++
+        if (!AppTheme.isDynamic(activity)) {
+            toast(activity.getString(R.string.m3_changed, activity.getString(R.string.theme_color_label), colorLabel(value)))
+        }
+    }
+
+    fun setCustomRgb(r: Int, g: Int, b: Int) {
+        AppTheme.setCustomRgb(activity, r, g, b)
+        if (AppTheme.color(activity) != AppTheme.COLOR_CUSTOM) {
+            AppTheme.setColor(activity, AppTheme.COLOR_CUSTOM)
+        }
+        themeVersion++
+    }
+
+    // ------------------------------------------------------------ 対応アプリ --
+
+    /** 最後の1つはオフにできない（ウィジェットが何も読めなくなる）。 */
+    fun togglePlayer(packageName: String, enabled: Boolean): Boolean {
+        if (!enabled && WidgetPrefs.enabledPlayers(activity).size <= 1) {
+            toast(activity.getString(R.string.players_empty))
+            return false
+        }
+        WidgetPrefs.setPlayerEnabled(activity, packageName, enabled)
+        NowPlaying.refresh(activity)
+        if (SessionAccess.activeController(activity) == null) NowPlaying.clear()
+        try {
+            activity.startService(
+                Intent(activity, MusicNotificationListener::class.java)
+                    .setAction(MusicNotificationListener.ACTION_REBIND)
+            )
+        } catch (e: Exception) {
+            // サービスを起こせない端末では、次の通知で自然に切り替わる。
+        }
+        push()
+        return true
+    }
+
+    // -------------------------------------------------------------- 操作 --
+
+    fun toast(message: String) {
+        Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+    }
+
+    fun openNotificationAccess() {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            activity.startActivity(intent)
+        } catch (e: Exception) {
+            toast(activity.getString(R.string.status_denied))
+        }
+    }
+
+    /** いま選んでいるデザインのウィジェットを、ホームに追加するよう頼む。 */
+    fun pinCurrentWidget() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val provider = if (style == WidgetUpdater.Style.M3) {
+            MaterialMusicWidgetProvider::class.java
+        } else {
+            MusicWidgetProvider::class.java
+        }
+        val manager = activity.getSystemService(android.appwidget.AppWidgetManager::class.java)
+        val component = ComponentName(activity, provider)
+        if (manager != null && manager.isRequestPinAppWidgetSupported) {
+            manager.requestPinAppWidget(component, null, null)
+        } else {
+            toast(activity.getString(R.string.section_prepare))
+        }
+    }
+
+    fun reset() {
+        WidgetPrefs.reset(activity)
+        LastTrack.clear(activity)
+        NowPlaying.reset()
+        push()
+        toast(activity.getString(R.string.reset_done))
+    }
+
+    // -------------------------------------------------------------- labels --
+
+    fun glassTextureLabel(value: String): String = activity.getString(
+        when (value) {
+            GlassStyle.TEXTURE_FLAT -> R.string.glass_texture_flat
+            else -> R.string.glass_texture_glass
+        }
+    )
+
+    fun glassToneLabel(value: String): String = activity.getString(
+        when (value) {
+            GlassStyle.TONE_BLACK -> R.string.tone_black
+            GlassStyle.TONE_WHITE -> R.string.tone_white
+            else -> R.string.glass_auto
+        }
+    )
+
+    /** 例: 「ガラス ・ 白（自動）」— カードの1行目に出す。 */
+    fun glassSummary(): String {
+        val texture = WidgetPrefs.oneUiTexture(activity)
+        val tone = WidgetPrefs.oneUiTone(activity)
+        val parts = mutableListOf(glassTextureLabel(texture))
+        parts += if (tone == GlassStyle.TONE_AUTO) {
+            activity.getString(
+                R.string.glass_auto_now_short,
+                glassToneLabel(GlassStyle.resolveTone(activity))
+            )
+        } else {
+            glassToneLabel(tone)
+        }
+        return parts.joinToString(" ・ ")
+    }
+
+    fun m3ColorLabel(value: String): String = activity.getString(
+        when (value) {
+            M3Style.COLOR_AUTO -> R.string.m3_color_auto
+            M3Style.COLOR_ALBUM -> R.string.m3_color_album
+            M3Style.COLOR_DARK -> R.string.m3_color_dark
+            M3Style.COLOR_LIGHT -> R.string.m3_color_light
+            else -> R.string.m3_color_dynamic
+        }
+    )
+
+    fun m3ContainerLabel(value: String): String = activity.getString(
+        when (value) {
+            M3Style.CONTAINER_PILL -> R.string.m3_container_pill
+            M3Style.CONTAINER_SQUARE -> R.string.m3_container_square
+            else -> R.string.m3_container_card
+        }
+    )
+
+    fun m3ArtLabel(value: String): String = activity.getString(
+        when (value) {
+            M3Style.ART_CIRCLE -> R.string.m3_art_circle
+            M3Style.ART_SQUARE -> R.string.m3_art_square
+            M3Style.ART_SCALLOP -> R.string.m3_art_scallop
+            else -> R.string.m3_art_squircle
+        }
+    )
+
+    /** v3.1-beta1: スタイル名。 */
+    fun m3DesignLabel(value: String): String = activity.getString(
+        when (value) {
+            M3Design.BLUR1 -> R.string.design_blur1
+            M3Design.TWOTONE -> R.string.design_twotone
+            M3Design.CIRCLE -> R.string.design_circle
+            M3Design.CIRCLE_ART -> R.string.design_circle_art
+            M3Design.VINYL -> R.string.design_vinyl
+            else -> R.string.design_classic
+        }
+    )
+
+    /** v3.1-beta1: 背景色ソース名。 */
+    fun m3BgLabel(value: String): String = activity.getString(
+        when (value) {
+            M3Background.ALBUM -> R.string.m3_bg_album
+            M3Background.TWOTONE -> R.string.m3_bg_twotone
+            M3Background.BLUR -> R.string.m3_bg_blur
+            M3Background.MANUAL -> R.string.m3_bg_manual
+            M3Background.NONE -> R.string.m3_bg_none
+            else -> R.string.m3_bg_dynamic
+        }
+    )
+
+    fun m3ButtonLabel(value: String): String = activity.getString(
+        when (value) {
+            M3Style.BUTTON_CIRCLE -> R.string.m3_button_circle
+            M3Style.BUTTON_SQUARE -> R.string.m3_button_square
+            M3Style.BUTTON_SCALLOP -> R.string.m3_button_scallop
+            else -> R.string.m3_button_round
+        }
+    )
+
+    private fun modeLabel(value: String): String = activity.getString(
+        when (value) {
+            AppTheme.MODE_LIGHT -> R.string.mode_light
+            AppTheme.MODE_DARK -> R.string.mode_dark
+            else -> R.string.mode_system
+        }
+    )
+
+    private fun colorLabel(value: String): String = activity.getString(
+        when (value) {
+            AppTheme.COLOR_RED -> R.string.color_red
+            AppTheme.COLOR_BLUE -> R.string.color_blue
+            AppTheme.COLOR_PURPLE -> R.string.color_purple
+            AppTheme.COLOR_GREEN -> R.string.color_green
+            AppTheme.COLOR_MONO -> R.string.color_mono
+            AppTheme.COLOR_CUSTOM -> R.string.color_custom
+            else -> R.string.color_dynamic
+        }
+    )
+}
+
+/**
+ * いまの設定の読み取り専用スナップショット。[AppState.revision] が変わったときだけ
+ * 読み直す（SharedPreferences は Compose の状態ではないため）。
+ */
+class Look private constructor(
+    val bgMode: String,
+    val alpha: Int,
+    val glassTexture: String,
+    val glassTone: String,
+    val rim: Boolean,
+    val lines: Int,
+    val artist: Boolean,
+    val m3Color: String,
+    val m3Container: String,
+    val m3Art: String,
+    val m3Button: String,
+    val themeMode: String,
+    val themeColor: String,
+    val rgb: List<Int>,
+    val players: List<String>,
+    /** v2.1-beta5: ジャケ写ぼかしの彩度（0..300）。 */
+    val saturation: Int,
+    /** v2.1-beta5: 曲の進み具合の極細バー。 */
+    val progress: Boolean,
+    /** v3.1-beta1: M3 のスタイル。 */
+    val design: String,
+    /** v3.1-beta1: M3 の背景色ソース。 */
+    val m3Bg: String,
+    /** v3.1-beta1: 手動カラー（ARGB）。 */
+    val m3Manual: Int
+) {
+    val bgAlbum: Boolean get() = bgMode == WidgetPrefs.BG_ALBUM
+
+    companion object {
+        fun read(context: Context): Look = Look(
+            bgMode = WidgetPrefs.bgMode(context),
+            alpha = WidgetPrefs.alphaPercent(context),
+            glassTexture = WidgetPrefs.oneUiTexture(context),
+            glassTone = WidgetPrefs.oneUiTone(context),
+            rim = WidgetPrefs.glassRim(context),
+            lines = WidgetPrefs.titleLines(context),
+            artist = WidgetPrefs.showArtist(context),
+            m3Color = WidgetPrefs.m3Color(context),
+            m3Container = WidgetPrefs.m3Container(context),
+            m3Art = WidgetPrefs.m3ArtShape(context),
+            m3Button = WidgetPrefs.m3ButtonShape(context),
+            themeMode = AppTheme.mode(context),
+            themeColor = AppTheme.color(context),
+            rgb = AppTheme.customRgb(context).toList(),
+            players = WidgetPrefs.enabledPlayers(context),
+            saturation = WidgetPrefs.bgSaturationPercent(context),
+            progress = WidgetPrefs.showProgress(context),
+            design = WidgetPrefs.m3Design(context),
+            m3Bg = WidgetPrefs.m3BgSource(context),
+            m3Manual = WidgetPrefs.m3ManualColor(context)
+        )
+    }
+}

@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1: 円形 2（丸ジャケ）の 2×2 用キャンバス。
+
+     widget_m3_canvas_round との違いは widget_progress の大きさだけ。
+     円形 2 は「外周のプログレスリング（丸ジャケのまわりの円弧）」を出すので、
+     4dp の帯ではなく **セル全体** に透明なリングの1枚を重ねる（毎秒ここだけ
+     差し替える）。scaleType は canvas と同じ fitCenter にして、ランチャーが
+     スロットの縦横比を変えても絵とリングが同じ倍率で縮むようにする。
+
+     見た目は M3Canvas が1枚に描き、⏮ ▶ ⏭ のタップ範囲は wrapper の padding で
+     切り抜いた透明な View が受ける（RemoteViews でも自由な位置に置ける）。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <ImageView
+        android:id="@+id/widget_canvas"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitCenter"
+        android:contentDescription="@string/cd_album_art" />
+
+    <FrameLayout
+        android:id="@+id/widget_hit_wrap_prev"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <!-- `<View>` は RemoteViews が inflate できない（許可クラス外）ので
+             ImageView（src なし＝透明）で当たり判定を作る。 -->
+        <ImageView
+            android:id="@+id/widget_prev"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/cd_previous" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/widget_hit_wrap_play"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <ImageView
+            android:id="@+id/widget_play"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/cd_toggle" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/widget_hit_wrap_next"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <ImageView
+            android:id="@+id/widget_next"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/cd_next" />
+    </FrameLayout>
+
+    <!-- v3.1: 外周の進捗リング。セル全体の透明な1枚を毎秒差し替える。
+         タップは受けない（clickable なし → 下の当たり判定へ抜ける）。 -->
+    <ImageView
+        android:id="@+id/widget_progress"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="top|start"
+        android:scaleType="fitCenter"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+</FrameLayout>

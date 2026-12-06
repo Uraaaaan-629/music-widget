@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Music Widget: モノクロ・グラファイトのカード×レコード（v3.1-beta1 で音符の接続を修正）。
+     玉は -20 度傾いた楕円、縦棒は楕円の最外点（右端）の 0.75dp 内側から真上へ伸ばす。
+     最外点: 1つ目 (44.16, 57.74) / 2つ目 (54.16, 55.44) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- レコード（カードの後ろから覗く） -->
+    <path android:fillColor="#3A4047" android:pathData="M54.90,52.50 a13.50,13.50 0 1,0 27.00,0 a13.50,13.50 0 1,0 -27.00,0 Z" />
+    <path android:strokeColor="#5F666F" android:strokeWidth="0.8"
+        android:pathData="M57.10,52.50 a11.30,11.30 0 1,0 22.60,0 a11.30,11.30 0 1,0 -22.60,0 Z" />
+    <!-- グラファイトのカード -->
+    <path android:fillColor="#1E2126" android:pathData="M33.30,34.00 H58.90 A7.20,7.20 0 0 1 66.10,41.20 V66.80 A7.20,7.20 0 0 1 58.90,74.00 H33.30 A7.20,7.20 0 0 1 26.10,66.80 V41.20 A7.20,7.20 0 0 1 33.30,34.00 Z" />
+    <!-- 白い八分音符（2連符）: 玉（傾いた楕円） -->
+    <group android:rotation="-20.0" android:pivotX="40.85" android:pivotY="59.60">
+        <group android:scaleX="3.37" android:scaleY="2.80" android:translateX="40.85" android:translateY="59.60">
+            <path android:fillColor="#FFFFFF" android:pathData="M-1.00,0.00 a1.00,1.00 0 1,0 2.00,0 a1.00,1.00 0 1,0 -2.00,0 Z" />
+        </group>
+    </group>
+    <group android:rotation="-20.0" android:pivotX="50.85" android:pivotY="57.30">
+        <group android:scaleX="3.37" android:scaleY="2.80" android:translateX="50.85" android:translateY="57.30">
+            <path android:fillColor="#FFFFFF" android:pathData="M-1.00,0.00 a1.00,1.00 0 1,0 2.00,0 a1.00,1.00 0 1,0 -2.00,0 Z" />
+        </group>
+    </group>
+    <!-- 縦棒（玉の最外点から真上） -->
+    <path android:fillColor="#FFFFFF" android:pathData="M42.38,46.80 L43.88,46.80 L43.88,58.34 L42.38,58.34 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M52.38,44.50 L53.88,44.50 L53.88,56.04 L52.38,56.04 Z" />
+    <!-- 連桁（2本の棒をつなぐ太い横棒） -->
+    <path android:fillColor="#FFFFFF" android:pathData="M42.38,46.80 L53.88,44.50 L53.88,47.70 L42.38,50.00 Z" />
+</vector>

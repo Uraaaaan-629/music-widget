@@ -1,0 +1,17 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+.kotlin/
+
+# JVM のクラッシュログ（ビルド環境のメモリ不足で出たもの）
+hs_err_pid*.log
+replay_pid*.log

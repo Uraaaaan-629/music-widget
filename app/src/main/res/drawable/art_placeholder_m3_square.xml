@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material 3 用ジャケットのプレースホルダー（スクエア: 6% 角丸）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path
+        android:fillColor="#33000000"
+        android:pathData="M4,0 L60,0 A4,4 0 0,1 64,4 L64,60 A4,4 0 0,1 60,64 L4,64 A4,4 0 0,1 0,60 L0,4 A4,4 0 0,1 4,0 Z" />
+    <path
+        android:fillColor="#B3FFFFFF"
+        android:pathData="M40,17 L27,20.2 v13.4 a4.6,4.6 0 1,0 3.1,4.3 V25.6 l7.4,-1.8 v8.9 a4.6,4.6 0 1,0 3.1,4.3 z" />
+</vector>

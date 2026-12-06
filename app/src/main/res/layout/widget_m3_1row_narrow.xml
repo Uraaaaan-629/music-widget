@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1-beta9: Material 3 の1行のうち、**狭い 1×2 専用**（170dp 幅）。
+
+     widget_m3_1row.xml と同じ「曲名 / ボタン列」の2段だが、横幅が足りないので
+     アーティスト名だけは曲名の**下**に小さく添える（本人指定の「曲名の下に
+     小さく添える」）。それでもボタン列は独立した行の中央に固定なので、
+     アーティスト名の有無でボタンは動かない。
+
+     横幅が足りないぶん、間隔も詰めている:
+       - 曲名と操作列のすき間 8dp → 6dp
+       - ⏮ ▶ ⏭ の間隔 10dp / 2dp → 4dp / 1dp
+
+     ジャケ写・曲名・ボタンの実寸は WidgetUpdater が実行時に入れる。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <ImageView
+        android:id="@+id/widget_bg_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_bg_m3"
+        android:contentDescription="@null" />
+
+    <ImageView
+        android:id="@+id/widget_bg_gradient"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+
+    <LinearLayout
+        android:id="@+id/widget_root"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp">
+
+        <ImageView
+            android:id="@+id/widget_art"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_gravity="center_vertical"
+            android:scaleType="fitCenter"
+            android:src="@drawable/art_placeholder_m3"
+            android:contentDescription="@string/cd_album_art" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:orientation="vertical"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/widget_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="start"
+                android:text="@string/widget_idle_title"
+                android:textSize="12.5sp"
+                android:textColor="@color/m3_on_surface"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:includeFontPadding="false" />
+
+            <!-- 曲名の下に小さく添えるアーティスト名（横幅が足りない 1×2 だけ）。 -->
+            <TextView
+                android:id="@+id/widget_artist"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:gravity="start"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/m3_on_surface"
+                android:textSize="9.5sp"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/widget_controls"
+                android:layout_width="match_parent"
+                android:layout_height="37dp"
+                android:layout_marginTop="2dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical|center_horizontal">
+
+                <ImageView
+                    android:id="@+id/widget_prev"
+                    android:layout_width="28dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginEnd="4dp"
+                    android:padding="4dp"
+                    android:background="@drawable/control_ripple_m3"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_m3_previous"
+                    android:contentDescription="@string/cd_previous" />
+
+                <ImageView
+                    android:id="@+id/widget_play"
+                    android:layout_width="37dp"
+                    android:layout_height="37dp"
+                    android:layout_marginStart="1dp"
+                    android:layout_marginEnd="1dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_m3_play"
+                    android:contentDescription="@string/cd_toggle" />
+
+                <ImageView
+                    android:id="@+id/widget_next"
+                    android:layout_width="28dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="4dp"
+                    android:padding="4dp"
+                    android:background="@drawable/control_ripple_m3"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_m3_next"
+                    android:contentDescription="@string/cd_next" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 進み具合のバー。枠の内側に少し入れて、ピルの下に浮かないようにする。 -->
+    <ImageView
+        android:id="@+id/widget_progress"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="0dp"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+</FrameLayout>

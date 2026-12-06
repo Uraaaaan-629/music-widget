@@ -1,0 +1,192 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 1x2 : カプセル（1行）。
+     v2.0-beta3: ピルを上下 5dp / 左右 4dp 内側に寄せる（実際の高さ 68dp）。
+     ジャケ写はピルから 5dp 内側のまま（root の上下余白 10dp）。
+     セルいっぱいに広がる「ずんぐり」した楕円をやめ、Samsung の「最適化」
+     ウィジェットと同じ、シュッとしたカプセルにする。背景・グラデーション・
+     ガラスの3層はどれも同じ余白で置くので、塗りとフチ線は必ず一致する。
+     文字は影なし（widget_title）と影あり（widget_title_halo）の2枚を重ね、
+     ガラスに応じて WidgetUpdater が片方だけ出す。白ガラスの濃い文字に
+     黒い影がにじまない（文字の輪郭がくっきり）。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <ImageView
+        android:id="@+id/widget_bg_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginHorizontal="4dp"
+        android:layout_marginVertical="5dp"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_bg_pill"
+        android:contentDescription="@null" />
+
+    <ImageView
+        android:id="@+id/widget_bg_gradient"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginHorizontal="4dp"
+        android:layout_marginVertical="5dp"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+
+    <ImageView
+        android:id="@+id/widget_bg_glass"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginHorizontal="4dp"
+        android:layout_marginVertical="5dp"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+
+    <LinearLayout
+        android:id="@+id/widget_root"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="9dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp">
+
+        <!-- v2.0: ジャケ写をピルの高さいっぱいまで（上下左右 5dp 内側）。
+             wrap_content + adjustViewBounds なので、セルの高さが端末ごとに
+             違っても必ず「ピルの高さ − 10dp」の正方形になり、丸いジャケットが
+             Samsung の「最適化」と同じくピルのカーブと同心に見える。 -->
+        <ImageView
+            android:id="@+id/widget_art"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:adjustViewBounds="true"
+            android:minWidth="40dp"
+            android:scaleType="fitCenter"
+            android:contentDescription="@string/cd_album_art" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="10dp"
+            android:orientation="vertical"
+            android:gravity="center_vertical">
+
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <TextView
+                    android:id="@+id/widget_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:textSize="15sp"
+                    android:textColor="@color/widget_text"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false" />
+
+                <TextView
+                    android:id="@+id/widget_title_halo"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:textSize="15sp"
+                    android:textColor="@color/widget_text"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false"
+                    android:shadowColor="#8C000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="3" />
+            </FrameLayout>
+            <TextView
+                android:id="@+id/widget_artist"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/widget_text"
+                android:textSize="10sp"
+                android:visibility="gone" />
+            <TextView
+                android:id="@+id/widget_artist_halo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:shadowColor="#8C000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:textColor="@color/widget_text"
+                android:textSize="10sp"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/widget_controls"
+                android:layout_width="match_parent"
+                android:layout_height="32dp"
+                android:layout_marginTop="2dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <ImageView
+                    android:id="@+id/widget_prev"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:padding="5dp"
+                    android:background="@drawable/control_ripple"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_previous"
+                    android:contentDescription="@string/cd_previous" />
+
+                <ImageView
+                    android:id="@+id/widget_play"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:padding="1dp"
+                    android:background="@drawable/control_ripple"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_play"
+                    android:contentDescription="@string/cd_toggle" />
+
+                <ImageView
+                    android:id="@+id/widget_next"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:padding="5dp"
+                    android:background="@drawable/control_ripple"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_next"
+                    android:contentDescription="@string/cd_next" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- v3.1-beta7: 曲の進み具合の極細バー（設定で ON/OFF、ビットマップを差し込む）。
+         ウィジェットの底面ギリギリに置く（本人指定）。 -->
+    <ImageView
+        android:id="@+id/widget_progress"
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:layout_gravity="bottom"
+        android:layout_marginHorizontal="22dp"
+        android:layout_marginBottom="5dp"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+</FrameLayout>

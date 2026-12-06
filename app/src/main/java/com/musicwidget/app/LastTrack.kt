@@ -1,0 +1,134 @@
+package com.musicwidget.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.File
+import java.util.concurrent.Executors
+
+/**
+ * v2.1-beta3.0.4: 最後に聴いていた曲（曲名・アーティスト・ジャケ写）を残しておく。
+ *
+ * ウィジェットは **アプリのプロセスとは別のタイミングで起こされる**。
+ * 曲名とジャケ写は [NowPlaying] のメモリにしか無かったので、プロセスが
+ * 一度終わると（タスクキル・メモリ回収・再起動）、ホームのウィジェットだけが
+ * 何も知らない状態になり、`Music` と音符のプレースホルダだけが残っていた
+ * （＝「M3 のウィジェットが壊れている」に見えていたもの）。
+ *
+ * ここでは曲が変わるたびに
+ *   - 曲名・アーティストを SharedPreferences に
+ *   - ジャケ写を filesDir/last_art.png に（最大 320px、PNG）
+ * だけ残しておき、ウィジェットの更新時に [restore] で [NowPlaying] に戻す。
+ * ネットワークも他アプリの権限も要らず、`last_art.png` はアプリ専用領域の中。
+ */
+object LastTrack {
+
+    private const val PREFS = "widget_prefs"
+    private const val KEY_TITLE = "last_track_title"
+    private const val KEY_ARTIST = "last_track_artist"
+    private const val ART_FILE = "last_art.png"
+    private const val ART_PX = 320
+
+    /** 書き込みは1本のスレッドに並べる（曲送りの連打で順序が入れ替わらないように）。 */
+    private val writer = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "last-track").apply { isDaemon = true }
+    }
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun artFile(context: Context) = File(context.applicationContext.filesDir, ART_FILE)
+
+    /** いま読める「最後の曲」の曲名（無ければ空）。 */
+    fun title(context: Context): String = prefs(context).getString(KEY_TITLE, "").orEmpty()
+
+    fun artist(context: Context): String = prefs(context).getString(KEY_ARTIST, "").orEmpty()
+
+    /**
+     * 曲が変わったとき（と再生中にメタデータが届いたとき）に呼ぶ。
+     * 同じ曲なら何もしない。ジャケ写は裏のスレッドで書く。
+     */
+    fun save(context: Context, title: String, artist: String, art: Bitmap?) {
+        if (title.isBlank()) return
+        val app = context.applicationContext
+        val store = prefs(app)
+        val sameTitle = store.getString(KEY_TITLE, "") == title
+        val sameArtist = store.getString(KEY_ARTIST, "") == artist
+        if (!sameTitle || !sameArtist) {
+            store.edit().putString(KEY_TITLE, title).putString(KEY_ARTIST, artist).apply()
+        }
+        if (art == null) return
+        val key = "${title}|$artist"
+        if (sameTitle && sameArtist && lastArtKey == key && artFile(app).exists()) return
+        lastArtKey = key
+        val bitmap = art
+        try {
+            writer.execute { writeArt(app, bitmap) }
+        } catch (e: Exception) {
+            // 書き込みスレッドが止まっていても、曲名だけは残っている。
+        }
+    }
+
+    private var lastArtKey: String = ""
+
+    private fun writeArt(context: Context, art: Bitmap) {
+        try {
+            val width = art.width
+            val height = art.height
+            val scale = if (width <= 0 || height <= 0) 1f else {
+                minOf(1f, ART_PX.toFloat() / minOf(width, height))
+            }
+            val target = if (scale >= 1f) art else Bitmap.createScaledBitmap(
+                art,
+                (width * scale).toInt().coerceAtLeast(1),
+                (height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+            val file = artFile(context)
+            val temp = File(file.parentFile, "$ART_FILE.tmp")
+            temp.outputStream().use { out ->
+                target.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            if (file.exists()) file.delete()
+            if (!temp.renameTo(file)) {
+                // 端末によっては rename が失敗するので、そのまま上書きする。
+                temp.copyTo(file, overwrite = true)
+                temp.delete()
+            }
+        } catch (t: Throwable) {
+            // ジャケ写が残らなくても、曲名だけでウィジェットは読める。
+        }
+    }
+
+    /** 保存したジャケ写（無ければ null）。小さな PNG なのでその場で読める。 */
+    fun art(context: Context): Bitmap? = try {
+        val file = artFile(context)
+        if (!file.exists() || file.length() == 0L) null else BitmapFactory.decodeFile(file.absolutePath)
+    } catch (t: Throwable) {
+        null
+    }
+
+    /**
+     * [NowPlaying] が空のときだけ、最後に聴いていた曲を戻す。
+     * 曲が鳴っていれば何もしない（本物のセッションが優先）。
+     */
+    fun restore(context: Context): Boolean {
+        val savedTitle = title(context)
+        if (savedTitle.isBlank()) return false
+        NowPlaying.title = savedTitle
+        NowPlaying.artist = artist(context)
+        NowPlaying.albumArt = art(context)
+        return true
+    }
+
+    /** リセット用。 */
+    fun clear(context: Context) {
+        lastArtKey = ""
+        prefs(context).edit().remove(KEY_TITLE).remove(KEY_ARTIST).apply()
+        try {
+            artFile(context).delete()
+        } catch (t: Throwable) {
+            // 消せなくても害はない。
+        }
+    }
+}

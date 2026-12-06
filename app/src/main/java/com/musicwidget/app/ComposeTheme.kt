@@ -1,0 +1,181 @@
+package com.musicwidget.app
+
+import android.app.Activity
+import android.os.Build
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+
+/**
+ * v2.1-beta3: Material 3 Expressive のモーショントークン。
+ *
+ * v2.2-beta は material3 1.4.0-alpha14 の `MotionScheme.expressive()` を使っていたが、
+ * その alpha は compose 1.8 世代で、compose ui/foundation 1.9.4 と混ぜると実機の
+ * 起動直後に落ちた。v2.1-beta3 からは material3 1.4.0 正式版に揃え、1.4.0 では
+ * internal に戻っている `MotionScheme` の代わりに、1.5.0 の Expressive と同じ
+ * バネ値（defaultSpatial 0.8/380、fastSpatial 0.6/800、slowSpatial 0.8/200、
+ * effects 1.0/1600・1.0/3800）をここに写して使う。
+ */
+object ExpressiveMotion {
+
+    /** 通常の移動（画面・サイズ・シェイプ変化）。 */
+    fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 0.8f, stiffness = 380f)
+
+    /** 小さくて速い反応（押し込み・チップ）。 */
+    fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 0.6f, stiffness = 800f)
+
+    /** ゆったりした移動（大きなレイアウト変化）。 */
+    fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 0.8f, stiffness = 200f)
+
+    /** 色・フェード（跳ねない）。 */
+    fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 1f, stiffness = 1600f)
+
+    /** すばやい色・フェード。 */
+    fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 1f, stiffness = 3800f)
+
+    /**
+     * v3.1-beta7: 下部フローティングバー（島）の**横バネ**。
+     *
+     * 本人の「バーが横バネ対応してくれるとありがまい」を受けて、`Nowbar Hub v1.2`
+     * と同じ `Spring.StiffnessLow`（200f）＋ `Spring.DampingRatioMediumBouncy`（0.5）に。
+     * ゆっくり動いて、行き過ぎてから「びよん」と戻る。
+     */
+    fun <T> horizontalSpringSpec(): FiniteAnimationSpec<T> =
+        spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessLow
+        )
+
+    /**
+     * v3.1-beta9: 下部の島のピルが横にすべるバネ。
+     *
+     * 本人の「StiffnessMedium は速すぎる」という指摘（別アプリ）と、
+     * Music Widget の「横バネがほしい」を受けて、Nowbar Hub の 200f より
+     * もう一段遅い **150f**、減衰は 0.58 にした。約 0.9 秒で、行き過ぎて
+     * から戻る幅がはっきり見える。「早すぎず気持ちよく弾む」ための値。
+     */
+    fun <T> islandSpringSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 0.58f, stiffness = 150f)
+
+    /**
+     * v2.1-beta3.0.3: 押し込み → 離したときの跳ね返り。
+     *
+     * damping を 1 未満にしてあるので、指を離すと少し行き過ぎてから戻る
+     * （0.94 → 1.0 のときに 1.02 くらいまで跳ねる）。
+     */
+    fun <T> pressSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 0.42f, stiffness = 700f)
+
+    /** 画面・大きな面積の移動（跳ねすぎない程度の余韻）。 */
+    fun <T> parallaxSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 0.9f, stiffness = 380f)
+}
+
+/** Expressive らしい、大きめの角丸。 */
+private val ExpressiveShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp),
+    extraLarge = RoundedCornerShape(34.dp)
+)
+
+/**
+ * v2.1-beta3: the app's Material 3 Expressive theme.
+ *
+ * 配色の元は、これまでどおり [AppTheme]（表示モード / テーマカラー / カスタムRGB）。
+ * ダイナミック（壁紙連動）のときだけ Compose のダイナミックカラーを使い、
+ * プリセット・RGB のときは [AppTheme.Scheme] の役割色をそのまま流し込む。
+ * モーションは全画面で [ExpressiveMotion]。
+ */
+@Composable
+fun WidgetAppTheme(themeVersion: Int, content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val dark = runCatching { AppTheme.isNight(context) }.getOrDefault(false)
+    // 設定の読み取りやテーマ属性の解決に失敗しても、既定の配色で画面は出す。
+    val core = remember(themeVersion, dark) {
+        runCatching { AppTheme.scheme(context, dark) }.getOrNull()
+    }
+    val dynamic = remember(themeVersion) {
+        runCatching { AppTheme.isDynamic(context) }.getOrDefault(false)
+    }
+
+    val scheme: ColorScheme = remember(themeVersion, dark, dynamic, core) {
+        runCatching {
+            val materialDynamic = dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            val base = if (materialDynamic) {
+                if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            } else if (dark) {
+                darkColorScheme()
+            } else {
+                lightColorScheme()
+            }
+            if (materialDynamic || core == null) base else base.copy(
+                primary = Color(core.primary),
+                onPrimary = Color(core.onPrimary),
+                primaryContainer = Color(core.primaryContainer),
+                onPrimaryContainer = Color(core.onPrimaryContainer),
+                secondaryContainer = Color(core.secondaryContainer),
+                onSecondaryContainer = Color(core.onSecondaryContainer),
+                background = Color(core.surface),
+                onBackground = Color(core.onSurface),
+                surface = Color(core.surface),
+                onSurface = Color(core.onSurface),
+                surfaceVariant = Color(core.surfaceVariant),
+                onSurfaceVariant = Color(core.onSurfaceVariant),
+                surfaceContainerLowest = Color(core.surfaceContainer),
+                surfaceContainerLow = Color(core.surfaceContainer),
+                surfaceContainer = Color(core.surfaceContainer),
+                surfaceContainerHigh = Color(core.surfaceContainerHigh),
+                surfaceContainerHighest = Color(core.surfaceContainerHigh),
+                outline = Color(core.outline),
+                outlineVariant = Color(core.outlineVariant)
+            )
+        }.getOrElse {
+            if (dark) darkColorScheme() else lightColorScheme()
+        }
+    }
+
+    MaterialTheme(
+        colorScheme = scheme,
+        shapes = ExpressiveShapes,
+        content = content
+    )
+
+    // ステータスバー / ナビゲーションバーも画面の色に合わせる。
+    if (activity != null) {
+        val view = LocalView.current
+        SideEffect {
+            val window = activity.window
+            window.statusBarColor = scheme.surface.toArgb()
+            window.navigationBarColor = scheme.surface.toArgb()
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
+}

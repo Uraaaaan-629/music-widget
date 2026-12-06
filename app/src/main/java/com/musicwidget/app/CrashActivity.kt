@@ -1,0 +1,202 @@
+package com.musicwidget.app
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.text.method.ScrollingMovementMethod
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+
+/**
+ * v2.1-beta3.0.1: 万一アプリが落ちたときに、**何が起きたかが分かる画面**。
+ *
+ * ここだけは Compose も AppCompat も Material も使わない（素の Activity +
+ * ScrollView + TextView + ボタンだけ）。アプリ本体がどんな理由で落ちても、
+ * この画面は出せるようにしておきたいので、文字もレイアウト XML も使わずに
+ * コードで組み立てている。画面の内容は長押しで選択でき、「エラーをコピー」で
+ * クリップボードに入る（そのまま Pickle に貼って送れる）。
+ */
+class CrashActivity : Activity() {
+
+    companion object {
+        const val EXTRA_TEXT = "extra_crash_text"
+
+        /** クラッシュ直後に開く用。失敗したら何も起きない。 */
+        fun launch(context: Context, text: String?): Boolean = try {
+            val intent = if (text == null) {
+                Intent(context, CrashActivity::class.java)
+            } else {
+                Intent(context, CrashActivity::class.java).putExtra(EXTRA_TEXT, text)
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            context.startActivity(intent)
+            true
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    /** コピーする本文（バージョン行を除いたもの）。 */
+    private var body: String = ""
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // まず画面を出す。中身の読み込みで落ちても白い画面は残るように。
+        body = intent?.getStringExtra(EXTRA_TEXT)
+            ?: CrashStore.read(this)
+            ?: "エラー内容を読み取れませんでした。"
+        CrashStore.markSeen(this)
+        val shown = CrashStore.body(body)
+        body = shown
+        try {
+            setContentView(buildUi(shown))
+        } catch (t: Throwable) {
+            val fallback = TextView(this).apply {
+                text = shown
+                setTextIsSelectable(true)
+                setTextColor(Color.BLACK)
+                setBackgroundColor(Color.WHITE)
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+            }
+            setContentView(ScrollView(this).apply { addView(fallback) })
+        }
+    }
+
+    // ------------------------------------------------------------------ 画面 --
+
+    private fun buildUi(bodyText: String): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(18), dp(22), dp(18), dp(14))
+        }
+
+        root.addView(TextView(this).apply {
+            setText("アプリが落ちました")
+            setTextColor(Color.rgb(0x1B, 0x1B, 0x1F))
+            textSize = 21f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+
+        root.addView(TextView(this).apply {
+            setText("下がエラーの内容です。「エラーをコピー」を押して、そのまま Pickle に送ってくれたら原因が分かります。")
+            setTextColor(Color.rgb(0x5A, 0x5F, 0x67))
+            textSize = 13f
+            setPadding(0, dp(6), 0, dp(12))
+        })
+
+        val scroller = ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(0xF4, 0xF5, 0xF7))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+        }
+        val logView = TextView(this).apply {
+            setText(bodyText)
+            setTextColor(Color.rgb(0x1B, 0x1B, 0x1F))
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            movementMethod = ScrollingMovementMethod()
+        }
+        scroller.addView(
+            logView,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        root.addView(
+            scroller,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, 0)
+        }
+
+        val copy = Button(this).apply {
+            text = "エラーをコピー"
+            isAllCaps = false
+            setOnClickListener { copyToClipboard() }
+        }
+        buttons.addView(
+            copy,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        val retry = Button(this).apply {
+            text = "開き直す"
+            isAllCaps = false
+            setOnClickListener { reopenApp() }
+        }
+        buttons.addView(
+            retry,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        val close = Button(this).apply {
+            text = "閉じる"
+            isAllCaps = false
+            setOnClickListener { finish() }
+        }
+        buttons.addView(
+            close,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        root.addView(buttons)
+        return root
+    }
+
+    // ---------------------------------------------------------------- 操作 --
+
+    private fun copyToClipboard() {
+        val copied = try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Apple Music Widget crash", body))
+            true
+        } catch (t: Throwable) {
+            false
+        }
+        Toast.makeText(
+            this,
+            if (copied) "コピーしました" else "コピーできませんでした",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun reopenApp() {
+        try {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            )
+        } catch (t: Throwable) {
+            // 開けなければこの画面に留まる。
+        }
+    }
+
+    override fun onBackPressed() {
+        // 戻るで消えるだけ。アプリ本体には戻さない。
+        finish()
+    }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+}

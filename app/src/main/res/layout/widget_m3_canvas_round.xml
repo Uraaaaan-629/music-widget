@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1-beta5: 円形・レコード（2×2）用のキャンバス。
+
+     widget_m3_canvas との違いは、ビットマップを置く ImageView の scaleType だけ。
+     スロットの枠が 1:1 でない（2×2 でも横に広い）ランチャーでは、fitXY だと
+     正円が楕円に伸びてしまう（実機スクショ 1000019396 の「完璧な円ではなくない？」）。
+     fitCenter なら縦横同じ倍率で縮むので、円は円のまま。円形は外側が透明なので、
+     左右（または上下）にできる余白は壁紙のままで気にならない。
+
+     見た目は M3Canvas が1枚に描き、⏮ ▶ ⏭ のタップ範囲は wrapper の padding で
+     切り抜いた透明な View が受ける（RemoteViews でも自由な位置に置ける）。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <ImageView
+        android:id="@+id/widget_canvas"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitCenter"
+        android:contentDescription="@string/cd_album_art" />
+
+    <FrameLayout
+        android:id="@+id/widget_hit_wrap_prev"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <!-- `<View>` は RemoteViews が inflate できない（許可クラス外）ので
+             ImageView（src なし＝透明）で当たり判定を作る。 -->
+        <ImageView
+            android:id="@+id/widget_prev"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/cd_previous" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/widget_hit_wrap_play"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <ImageView
+            android:id="@+id/widget_play"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/cd_toggle" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/widget_hit_wrap_next"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <ImageView
+            android:id="@+id/widget_next"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/cd_next" />
+    </FrameLayout>
+
+    <!-- 円形は底辺の直線バーを出さない（bindProgress が GONE にする）。 -->
+    <ImageView
+        android:id="@+id/widget_progress"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="0dp"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+</FrameLayout>

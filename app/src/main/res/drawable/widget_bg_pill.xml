@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 1行ウィジェット用: 端が半円になる完全なカプセル形。
+    色は不透明で描き、表示の濃さは WidgetUpdater が
+    この ImageView に setImageAlpha で与える（透明=0 / 半透明=自由 / 背景あり=255）。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="999dp" />
+    <solid android:color="@color/widget_bg_base" />
+</shape>

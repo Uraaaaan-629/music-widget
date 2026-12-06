@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Music Widget のアイコン背景（v3.0）。モノクロ・グラファイトのカードが映える明るいグレー。 -->
+    <color name="ic_launcher_background">#EFF2F5</color>
+</resources>

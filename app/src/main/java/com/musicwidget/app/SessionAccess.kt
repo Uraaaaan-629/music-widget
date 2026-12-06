@@ -1,0 +1,75 @@
+package com.musicwidget.app
+
+import android.content.ComponentName
+import android.content.Context
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.provider.Settings
+
+/** Small helpers around the media-session manager and notification access. */
+object SessionAccess {
+
+    /**
+     * The session the widget should read and control.
+     *
+     * Apple Music, Spotify, Amazon Music and LINE MUSIC all expose a
+     * MediaSession. When several are around (e.g. Amazon Music still holding a
+     * paused session while Apple Music plays) the choice is:
+     *
+     *  1. anything actually playing (or buffering),
+     *  2. the app the user last drove from the widget ([WidgetPrefs.lastMusicPackage],
+     *     Apple Music by default) — v2.0-beta3. Before this, a stopped Apple Music
+     *     could lose to a dormant Amazon Music session and the widget would open
+     *     and control the wrong app,
+     *  3. the first supported session.
+     *
+     * Only apps the user switched on in 設定・更新 → 対応アプリ take part.
+     */
+    fun activeController(context: Context): MediaController? {
+        val sessions = activeSessions(context) ?: return null
+        val enabled = WidgetPrefs.enabledPlayers(context)
+        val supported = NowPlaying.SUPPORTED_PACKAGES
+            .filter { enabled.contains(it) }
+            .flatMap { pkg -> sessions.filter { it.packageName == pkg } }
+        if (supported.isEmpty()) return null
+
+        val last = WidgetPrefs.lastMusicPackage(context)
+        // v2.0-beta3: 3番目の「とりあえず先頭」は無し。Apple Music を落としたときに
+        // 眠っている Amazon Music のセッションを拾って、勝手に鳴らしてしまうため。
+        // どれも再生中でなく、最後に使ったアプリのセッションも無ければ null を返し、
+        // 呼び出し側は「最後に使ったアプリを起こす」だけにする。
+        return supported.firstOrNull { NowPlaying.isPlayingState(it.playbackState?.state) }
+            ?: supported.firstOrNull { it.packageName == last }
+    }
+
+    private fun activeSessions(context: Context): List<MediaController>? {
+        val manager = try {
+            context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+        } catch (e: Exception) {
+            null
+        } ?: return null
+
+        return try {
+            val listener = ComponentName(context, MusicNotificationListener::class.java)
+            manager.getActiveSessions(listener)
+        } catch (e: SecurityException) {
+            // Notification access not granted.
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun hasNotificationAccess(context: Context): Boolean {
+        val flat = try {
+            Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+        } catch (e: Exception) {
+            null
+        } ?: return false
+
+        val target = ComponentName(context, MusicNotificationListener::class.java)
+        return flat.split(":")
+            .mapNotNull { ComponentName.unflattenFromString(it) }
+            .any { it.packageName == target.packageName && it.className == target.className }
+    }
+}

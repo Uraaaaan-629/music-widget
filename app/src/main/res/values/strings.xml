@@ -1,0 +1,224 @@
+<resources>
+    <string name="app_name">Music Widget</string>
+    <string name="widget_label">Apple Music (One UI)</string>
+    <string name="widget_description">ホーム画面から Apple Music・Spotify・Amazon Music・LINE MUSIC を再生・停止・曲送りできます</string>
+    <string name="widget_m3_label">Apple Music (Material 3)</string>
+    <string name="widget_m3_description">Material You の色と角丸スクエアジャケットで Apple Music を操作できます</string>
+    <string name="widget_idle_title">Music</string>
+    <string name="notification_service_label">音楽ウィジェット（曲情報の取得）</string>
+
+    <string name="cd_album_art">アルバムアート</string>
+    <string name="cd_previous">前の曲</string>
+    <string name="cd_toggle">再生 / 一時停止</string>
+    <string name="cd_next">次の曲</string>
+
+    <string name="screen_title">ウィジェット設定</string>
+
+    <!-- v2.1-beta2 ヘッダー・画面・プレビュー -->
+    <string name="settings_open">設定</string>
+    <string name="settings_title">設定</string>
+    <string name="btn_add_widget">ウィジェットをホームに追加</string>
+    <string name="settings_version">バージョン %1$s</string>
+    <string name="size_1x2">1×2</string>
+    <string name="size_1x3">1×3</string>
+    <string name="size_1x4">1×4</string>
+    <string name="size_2x2">2×2</string>
+    <string name="size_2x3">2×3</string>
+    <string name="size_2x4">2×4</string>
+    <string name="text_section_label">曲名</string>
+    <string name="title_lines_1">1行</string>
+    <string name="title_lines_2">2行</string>
+    <string name="artist_label">アーティスト名を表示</string>
+    <string name="title_lines_changed">曲名を「%1$s」にしました</string>
+    <string name="artist_changed">アーティスト名を%1$sにしました</string>
+    <string name="artist_on_short">表示</string>
+    <string name="artist_off_short">非表示</string>
+
+    <!-- v2.1-beta5 再生バー -->
+    <string name="progress_label">再生バーを表示</string>
+    <string name="progress_hint">曲の進み具合を細いバーで出します（1秒おきに伸びます）</string>
+    <string name="progress_on_short">バーあり</string>
+    <string name="progress_off_short">バーなし</string>
+
+    <!-- 何も再生していないときのプレビューの見本 -->
+    <string name="preview_sample_title">夜に駆ける</string>
+    <string name="preview_sample_artist">YOASOBI</string>
+
+    <string name="tab_oneui">One UI</string>
+    <string name="tab_m3">Material 3</string>
+
+    <!-- セクション見出し -->
+    <string name="section_prepare">準備</string>
+
+    <!-- 準備 -->
+    <string name="status_granted">許可済み — 曲名とジャケットを取得できます</string>
+    <string name="status_denied">未許可 — 曲名とジャケットを取得できません</string>
+    <string name="btn_grant">通知へのアクセスを許可</string>
+
+    <!-- 背景 -->
+    <string name="bg_label">背景</string>
+    <string name="bg_album">ジャケ写ぼかし</string>
+    <string name="bg_album_no_art">背景を「%1$s」にしました。いまはジャケットが無いので、暗いガラスで表示します</string>
+    <string name="bg_changed">背景を「%1$s」に変更しました</string>
+
+    <string name="alpha_label">濃さ</string>
+    <string name="alpha_value_format">%1$d%%</string>
+    <string name="alpha_value_placeholder">55%</string>
+
+    <!-- v2.1-beta5 ジャケ写ぼかしの彩度 -->
+    <string name="saturation_label">彩度</string>
+    <string name="saturation_hint" formatted="false">100% でジャケ写の色そのまま。上げるほどビビッド、0% でモノクロ（最大 300%）。</string>
+
+    <!-- v1.5 One UI ガラス -->
+    <string name="one_ui_glass_label">One UI ガラス</string>
+    <string name="glass_auto">自動（端末に合わせる）</string>
+    <string name="glass_texture_label">質感</string>
+    <string name="glass_texture_glass">ガラス</string>
+    <string name="glass_texture_glass_hint">ツヤとフチ線のあるすりガラス</string>
+    <string name="glass_texture_flat">フラット</string>
+    <string name="glass_texture_flat_hint">ツヤなしのベタ塗り（白 / 黒）</string>
+    <string name="glass_tone_label">色</string>
+    <string name="tone_black">黒</string>
+    <string name="tone_white">白</string>
+    <string name="glass_texture_changed">質感を「%1$s」にしました</string>
+    <string name="glass_tone_changed">色を「%1$s」にしました</string>
+    <string name="glass_tone_auto_now">色を「自動」にしました（いまは%1$s）</string>
+    <string name="glass_auto_now_short">自動（いま%1$s）</string>
+    <string name="glass_need_visible">%1$s にしました。背景の濃さが 0%% なので見えません — 濃さを上げると出ます</string>
+    <string name="glass_rim_label">フチ線</string>
+
+    <!-- Material 3 -->
+    <string name="m3_design_label">Material 3 デザイン</string>
+    <!-- v3.1-beta11: 何の色か分かるように「カラー」→「テーマ色（ボタン・文字）」。 -->
+    <string name="m3_color_label">テーマ色（ボタン・文字）</string>
+    <string name="m3_color_dynamic">ダイナミック（壁紙連動）</string>
+    <string name="m3_color_auto">自動（ライト/ダーク）</string>
+    <string name="m3_color_album">ジャケ写</string>
+    <string name="m3_color_dark">ダーク</string>
+    <string name="m3_color_light">ライト</string>
+    <string name="m3_container_label">ウィジェット枠</string>
+    <string name="m3_container_card">ラウンデッド</string>
+    <string name="m3_container_pill">カプセル</string>
+    <string name="m3_container_square">スクエア</string>
+    <string name="m3_art_label">ジャケ写の形</string>
+    <string name="m3_art_circle">カプセル</string>
+    <string name="m3_art_squircle">ラウンデッド</string>
+    <string name="m3_art_square">スクエア</string>
+    <string name="m3_art_scallop">スカラップ（花形）</string>
+    <string name="m3_button_label">ボタンの枠</string>
+    <string name="m3_button_circle">カプセル</string>
+    <string name="m3_button_round">ラウンデッド</string>
+    <string name="m3_button_square">スクエア</string>
+    <string name="m3_button_scallop">スカラップ（花形）</string>
+    <string name="m3_changed">%1$sを「%2$s」にしました</string>
+
+    <!-- v3.1: M3 のスタイル（正式版で名称を刷新） -->
+    <string name="design_classic">標準</string>
+    <string name="design_blur1">ぼかし</string>
+    <string name="design_twotone">2色グラデ</string>
+    <string name="design_circle">円形 1</string>
+    <string name="design_circle_art">円形 2</string>
+    <string name="design_vinyl">レコード</string>
+    <!-- v3.1-beta10: 説明文はセグメントの1行（末尾「…」なし）に収まる長さにする。 -->
+    <string name="design_classic_hint">枠と形を下で選ぶ基本の見た目</string>
+    <string name="design_blur1_hint">背景だけジャケ写のぼかし</string>
+    <string name="design_twotone_hint">背景だけジャケ写の2色グラデ</string>
+    <string name="design_circle_hint">ウィジェット自体が真円</string>
+    <string name="design_circle_art_hint">ぼかし円に大きめの丸ジャケ</string>
+    <string name="design_vinyl_hint">盤とジャケ写のレコード</string>
+    <string name="design_square_only">レコードは 2×2 のみ。いまは標準で表示</string>
+    <string name="design_changed">スタイルを「%1$s」にしました</string>
+
+    <!-- v3.1-beta1: M3 の背景色ソース -->
+    <string name="m3_bg_label">背景色</string>
+    <string name="m3_bg_dynamic">Material You</string>
+    <string name="m3_bg_album">アルバム色</string>
+    <string name="m3_bg_twotone">2色グラデ</string>
+    <string name="m3_bg_blur">ぼかし背景</string>
+    <string name="m3_bg_manual">手動カラー</string>
+    <string name="m3_bg_none">透明</string>
+    <string name="m3_bg_hint">面の色を選べます（手動カラーは下で指定）</string>
+    <string name="m3_bg_manual_label">色（RGB）</string>
+    <string name="m3_bg_changed">背景色を「%1$s」にしました</string>
+    <string name="m3_bg_manual_changed">背景色を手動カラー（#%1$s）にしました</string>
+
+    <!-- アプリテーマ（v2.0-beta2） -->
+    <string name="app_theme_label">アプリテーマ</string>
+    <string name="app_theme_hint">この画面の配色です。ウィジェットの色は変わりません。</string>
+    <string name="theme_mode_label">表示モード</string>
+    <string name="mode_system">端末に合わせる</string>
+    <string name="mode_light">ライト</string>
+    <string name="mode_dark">ダーク</string>
+    <string name="theme_color_label">テーマカラー</string>
+    <string name="color_dynamic">ダイナミック（壁紙連動）</string>
+    <string name="color_red">Apple Music レッド</string>
+    <string name="color_blue">ブルー</string>
+    <string name="color_purple">パープル</string>
+    <string name="color_green">グリーン</string>
+    <string name="color_mono">モノクロ</string>
+    <string name="color_custom">カスタム（RGB）</string>
+    <string name="rgb_r">赤 (R)</string>
+    <string name="rgb_g">緑 (G)</string>
+    <string name="rgb_b">青 (B)</string>
+    <string name="rgb_hex_placeholder">#0A7CFF</string>
+    <string name="rgb_live_hint">動かすとすぐ反映</string>
+
+    <string name="players_label">対応アプリ</string>
+    <string name="players_hint">オンにしたアプリだけを読み取り・操作します。オフのアプリは認識も起動もしません。</string>
+    <string name="player_apple">Apple Music</string>
+    <string name="player_spotify">Spotify</string>
+    <string name="player_youtubemusic">YouTube Music</string>
+    <string name="player_amazon">Amazon Music</string>
+    <string name="player_line">LINE MUSIC</string>
+    <string name="player_awa">AWA</string>
+    <string name="player_soundcloud">SoundCloud</string>
+    <string name="player_nintendo">Nintendo Music</string>
+    <string name="player_bokacolle">ボカコレ</string>
+    <string name="players_empty">対応アプリがすべてオフです。1つ以上オンにしてください</string>
+    <string name="prepare_hint">通知へのアクセスは、曲名・ジャケット・再生状態の取得にだけ使います。</string>
+
+    <!-- リセット -->
+    <string name="reset_title">リセット</string>
+    <string name="reset_hint">見た目の設定（背景・ガラス・Material 3）を初期値に戻します。ウィジェットの配置と通知へのアクセスはそのままです。</string>
+    <string name="reset_message">見た目の設定を初期値に戻します。元には戻せません。</string>
+    <string name="reset_do">初期値に戻す</string>
+    <string name="reset_cancel">やめる</string>
+    <string name="reset_done">見た目を初期値に戻しました</string>
+
+    <string name="steps_title">使い方</string>
+    <!-- v3.1.1: Galaxy 以外の端末（Pixel・Xperia・AQUOS・OPPO など）でも読めるように、
+         設定画面の名前を「設定」→「アプリ」の一般的な言い方にし、「機種やアプリによって
+         名前が違う」ことを添えた。ホーム画面の操作も「長押し」と一般的な呼称で書く。 -->
+    <string name="steps_body">1. 通知へのアクセスを許可する\n端末の「設定」アプリ →「アプリ」→「通知へのアクセス」（機種によっては「通知アクセス」「特別なアクセス」など）→ 一覧から「Music Widget」をオンにします。許可すると、再生中の曲名・ジャケット・再生状態を読み取れるようになります。\n\n2. 見た目を選ぶ\nこの画面の下のバーで「One UI」か「Material 3」を選び、上のチップでウィジェットのサイズを切り替えてプレビューを確認します。どちらのデザインも、どの Android 端末でも使えます（One UI は Galaxy 風の見た目の名前で、Galaxy 専用ではありません）。\n\n3. ホーム画面に置く\nホーム画面の何もないところを長押し →「ウィジェット」（機種によっては「ウィジェットを追加」）→「Music Widget」を選び、置きたいサイズを長押ししたままホーム画面へドラッグします。うまく出ないときは、ホーム画面のアプリ一覧から「ウィジェット」を開いてみてください。\n\n4. 大きさを変える\n置いたウィジェットを長押しすると、まわりのハンドルで大きさを変えられます。サイズ（1×2 〜 2×4）に合わせて中身の配置は自動で切り替わります。\n\n5. 設定を変える\nこの画面で背景・ガラス・曲名の行数・アーティスト名などを変えると、プレビューとホーム画面のウィジェットにすぐ反映されます。\n\n6. 曲を操作する\nウィジェットの ⏮ ▶ ⏭ で再生・一時停止・曲送りができます。ジャケットか曲名をタップすると、再生中のアプリが開きます。\n\n■ うまく動かないとき\n・曲名が出ない: 通知へのアクセスがオフになっていないか、「対応アプリ」で使うアプリがオンになっているかを確認してください。\n・しばらくすると表示が止まる: 端末の「設定」→「アプリ」→「Music Widget」→「バッテリー」で「制限なし（最適化しない）」にすると安定しやすくなります。省電力設定の名前は機種によって「バッテリー最適化」「バックグラウンド制限」「自動起動」など異なります。</string>
+
+    <string name="sheet_theme_subtitle">配色・表示モード</string>
+    <string name="sheet_prepare_subtitle">通知へのアクセス</string>
+    <string name="sheet_players_subtitle">曲を読み取るアプリ</string>
+    <string name="sheet_usage_subtitle">ウィジェットの置き方</string>
+    <string name="sheet_misc_subtitle">リセット・プライバシー・更新履歴</string>
+
+    <!-- v2.2-beta: Compose / M3 Expressive の画面 -->
+    <string name="bg_standard">標準</string>
+    <string name="bg_hint" formatted="false">濃さ 0% で透明、100% でいちばん濃く塗ります。色の強さは彩度で変えられます（最大 300%）</string>
+    <string name="status_short_granted">許可済み</string>
+    <string name="status_short_denied">未許可</string>
+    <string name="cd_open_settings">設定を開く</string>
+    <string name="cd_add_widget">ウィジェットをホームに追加</string>
+    <string name="theme_custom_rgb">カスタムRGB</string>
+    <string name="crash_screen_label">エラー表示</string>
+
+    <!-- v3.1.1: 「その他」の親項目と子項目 -->
+    <string name="misc_title">その他</string>
+    <string name="sheet_misc_title">その他</string>
+    <string name="reset_subtitle">見た目の設定を初期値に戻す</string>
+    <string name="privacy_title">プライバシーポリシー</string>
+    <string name="privacy_subtitle">扱うデータ・保存先・外部送信</string>
+    <string name="privacy_updated">最終更新: 2026年12月3日（v3.1.1）</string>
+    <string name="privacy_body">このアプリ「Music Widget」は、お使いの端末の中だけで動くウィジェットアプリです。アカウント登録はなく、開発者のサーバーもありません。インターネットへの接続権限を持たないため、再生中の情報や設定が外部へ送信されることはありません。\n\n■ 扱う情報\n・通知へのアクセス: 再生中の曲名・アーティスト名・ジャケット画像・再生状態を読み取るために使います。通知の本文やメッセージを読んだり保存したりすることはありません。\n・メディアセッション: 対応アプリの再生・一時停止・前へ・次へを操作するために使います。\n・見た目の設定: 背景・色・サイズ・行数などの設定は、端末内のアプリ専用領域に保存されます。\n・最後に再生した曲: アプリのプロセスが終了してもウィジェットの表示を保てるよう、曲名・アーティスト名・ジャケット画像を端末内に保存します。\n\n■ 送信・共有\n取得した情報を外部へ送信したり、第三者へ提供したり、広告や分析に使ったりすることはありません。\n\n■ 保存する期間と削除\n保存した情報は、アプリをアンインストールすると端末から削除されます。見た目の設定は「リセット」で初期値に戻せます。\n\n■ お問い合わせ\n本ポリシーは必要に応じて更新することがあります。変更した場合はアプリ内のこの画面に反映します。</string>
+    <string name="updates_title">更新履歴</string>
+    <string name="updates_subtitle">v3.1.1 の変更点</string>
+    <string name="update_dialog_title">Music Widget v%1$s に更新しました</string>
+    <string name="update_dialog_body">v3.0 からの変更点をご紹介します。</string>
+    <string name="update_dialog_ok">OK</string>
+    <string name="update_31_changes">・円形 2 のデザインを刷新（背景のぼかし・外周のプログレスリング・独立した3ボタン）\n・スタイル名を整理（標準 / ぼかし / 2色グラデ / 円形 1 / 円形 2 / レコード）\n・2×2 はジャケ写を右に、アーティスト名を曲名の下へ\n・横長（1×3 / 1×4）はアーティスト名を曲名のすぐ右へ。One UI でアーティスト名を出すと曲名が小さくなる不具合を修正\n・対応アプリが9個に（Apple Music / Spotify / YouTube Music / Amazon Music / LINE MUSIC / AWA / SoundCloud / Nintendo Music / ボカコレ）\n・プライバシーポリシーを追加\n・Galaxy 以外の端末でも分かる「使い方」に刷新</string>
+</resources>

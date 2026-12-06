@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1-beta9: Material 3 / 2×2 = 本人が選んだ案3（downloads/ideas/standard_2x2_idea_3.png）。
+
+     構成:
+       左上 : 大きなジャケ写（96〜98dp。設定のジャケ写の形をそのまま反映）
+       右上 : ⏮ ▶ ⏭ を**縦一列**。▶ はジャケ写の縦中央に揃う
+       下   : 曲名（大きめ・2行まで）の**右横**にアーティスト名（v3.1-beta10）
+       上下 : 中身のブロックを縦中央に置くので、アーティスト名の有無で
+              片側だけ余らない（v3.1-beta8 の「下がスカスカ」の解消）
+
+     v3.1-beta8 までは「左上ジャケ写＋右上▶＋その下に⏮⏭を横並び」だったため、
+     2×2 の縦長セル（160×184）で下に大きな余白が残っていた。
+
+     v3.1-beta10:
+       - ▶ を 36 → 44dp（約 1.2 倍）。⏮ ⏭ は 24dp のまま、▶ の上下の余白を
+         2dp に詰めて、縦の3つがジャケ写の高さいっぱいに揃う。
+       - アーティスト名を曲名の下から **曲名の右横** へ（1×3/1×4 と同じ形）。
+         曲名は 0dp + weight=1 で末尾省略、アーティスト名は wrap_content ＋
+         実行時の setMaxWidth で 45% までに抑えて、曲名を潰さない。
+
+     v3.1-beta11:
+       - ▶ を 44 → 52dp（約 1.5 倍）。幅 160dp のセルで「余白 3 + ジャケ写 100
+         + すき間 2 + ボタン列 52 + 余白 3 = 160」になる。⏮ ⏭ は 20dp に詰め、
+         20 + 2 + 52 + 2 + 20 = 96 でジャケ写の底辺からはみ出さない。
+       - この XML の値は 160×184 のプレビュー用の初期値。実行時は WidgetUpdater が
+         setViewLayout* / setViewPadding / setTextViewTextSize で入れ直す。
+
+     v3.1（正式版）:
+       - ジャケ写が左端に寄りすぎていたので、左の余白を 3 → 6dp に広げた
+         （ジャケ写は 100 → 97dp。右端の位置は変えず、中身が少し右へ寄る）。
+         実行時は WidgetUpdater が M3_SQUARE_START_SHIFT_DP を足して同じ値にする。
+       - アーティスト名を曲名の右横から **曲名のすぐ下** へ（縦並び・左寄せ）。
+         曲名は全幅（2行まで）、アーティスト名はその下の1行。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <ImageView
+        android:id="@+id/widget_bg_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_bg_m3"
+        android:contentDescription="@null" />
+
+    <ImageView
+        android:id="@+id/widget_bg_gradient"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+
+    <LinearLayout
+        android:id="@+id/widget_root"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:gravity="center_vertical"
+        android:paddingStart="6dp"
+        android:paddingEnd="3dp"
+        android:paddingTop="3dp"
+        android:paddingBottom="3dp">
+
+        <!-- 上段: 左にジャケ写、右に縦一列のボタン。 -->
+        <LinearLayout
+            android:id="@+id/widget_top"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/widget_art"
+                android:layout_width="97dp"
+                android:layout_height="97dp"
+                android:layout_gravity="top"
+                android:scaleType="fitCenter"
+                android:src="@drawable/art_placeholder_m3"
+                android:contentDescription="@string/cd_album_art" />
+
+            <!-- ジャケ写とボタン列のすき間（weight で残りを吸う）。
+                 RemoteViews は <Space> を inflate できないので空の LinearLayout。 -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1"
+                android:orientation="horizontal" />
+
+            <!-- 右の縦一列。高さは実行時にジャケ写の一辺へ合わせるので、
+                 ▶ がちょうどジャケ写の縦中央に来る。 -->
+            <LinearLayout
+                android:id="@+id/widget_controls"
+                android:layout_width="52dp"
+                android:layout_height="97dp"
+                android:orientation="vertical"
+                android:gravity="center">
+
+                <ImageView
+                    android:id="@+id/widget_prev"
+                    android:layout_width="52dp"
+                    android:layout_height="20dp"
+                    android:padding="2dp"
+                    android:background="@drawable/control_ripple_m3"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_m3_previous"
+                    android:contentDescription="@string/cd_previous" />
+
+                <ImageView
+                    android:id="@+id/widget_play"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="2dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_m3_play"
+                    android:contentDescription="@string/cd_toggle" />
+
+                <ImageView
+                    android:id="@+id/widget_next"
+                    android:layout_width="52dp"
+                    android:layout_height="20dp"
+                    android:padding="2dp"
+                    android:background="@drawable/control_ripple_m3"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_m3_next"
+                    android:contentDescription="@string/cd_next" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 下段: 曲名（大きめ・2行まで）のすぐ下に、アーティスト名（v3.1）。 -->
+        <LinearLayout
+            android:id="@+id/widget_title_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="7dp"
+            android:paddingStart="3dp"
+            android:paddingEnd="3dp"
+            android:orientation="vertical"
+            android:gravity="start">
+
+            <TextView
+                android:id="@+id/widget_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="start"
+                android:text="@string/widget_idle_title"
+                android:textSize="16.5sp"
+                android:textColor="@color/m3_on_surface"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:includeFontPadding="false" />
+
+            <TextView
+                android:id="@+id/widget_artist"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:gravity="start"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/m3_on_surface"
+                android:textSize="12sp"
+                android:visibility="gone" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- v3.1-beta1: 進み具合のバーは底辺ぴったり。 -->
+    <ImageView
+        android:id="@+id/widget_progress"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="0dp"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+</FrameLayout>

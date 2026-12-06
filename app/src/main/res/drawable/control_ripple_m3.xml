@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- M3 ウィジェット用のタップの波紋（v2.0-beta2）: 明るい面でも見える黒系、
+     半径 18dp の正円・極薄（6%）。 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#10000000"
+    android:radius="18dp">
+    <item android:id="@android:id/mask">
+        <shape android:shape="oval">
+            <solid android:color="#FFFFFFFF" />
+        </shape>
+    </item>
+</ripple>

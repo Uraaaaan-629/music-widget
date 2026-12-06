@@ -1,0 +1,401 @@
+package com.musicwidget.app
+
+import android.app.Activity
+import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.core.view.WindowCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.slider.Slider
+import com.google.android.material.tabs.TabLayout
+
+/**
+ * v2.0-beta2 アプリテーマ: 設定画面そのものの配色。
+ *
+ *  - 表示モード: 端末に合わせる / ライト / ダーク（[isNight] が判定。v2.1-beta3.0.1
+ *    から AppCompat を使わず、ウィジェット側の [SystemTheme] もここを見る）
+ *  - テーマカラー: ダイナミック（壁紙連動） / Apple Music レッド / ブルー /
+ *    パープル / グリーン / モノクロ / カスタムRGB
+ *
+ * Android 12+ の壁紙連動は Material の DynamicColors に任せ、プリセットと
+ * カスタムRGBは、選んだ色から M3 の役割（primary / container / surface …）を
+ * ここで組み立てて、画面の View に直接塗り直す。こうすると Android 11 以下でも
+ * 同じように色が変わり、RGB のどんな色でも扱える。
+ */
+object AppTheme {
+
+    private const val PREFS = "app_theme"
+    private const val KEY_MODE = "mode"
+    private const val KEY_COLOR = "color"
+    private const val KEY_R = "custom_r"
+    private const val KEY_G = "custom_g"
+    private const val KEY_B = "custom_b"
+
+    // ------------------------------------------------------------ 表示モード --
+    const val MODE_SYSTEM = "system"
+    const val MODE_LIGHT = "light"
+    const val MODE_DARK = "dark"
+
+    val MODES = listOf(MODE_SYSTEM, MODE_LIGHT, MODE_DARK)
+
+    fun mode(context: Context): String {
+        val stored = prefs(context).getString(KEY_MODE, MODE_SYSTEM)
+        return if (stored != null && MODES.contains(stored)) stored else MODE_SYSTEM
+    }
+
+    fun setMode(context: Context, value: String) {
+        if (!MODES.contains(value)) return
+        prefs(context).edit().putString(KEY_MODE, value).apply()
+    }
+
+    /**
+     * v2.1-beta3.0.1: 表示モードは AppCompat を通さず、ここで判定する。
+     *
+     * 以前は `AppCompatDelegate.setDefaultNightMode` で端末側の設定ごと
+     * 差し替えていたが、画面が Compose（ComponentActivity）だけになると
+     * その仕組みは効かない。Compose もウィジェットの描画もこの1か所を見る。
+     */
+    fun isNight(context: Context): Boolean = when (mode(context)) {
+        MODE_LIGHT -> false
+        MODE_DARK -> true
+        else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    }
+
+    // ---------------------------------------------------------- テーマカラー --
+    const val COLOR_DYNAMIC = "dynamic"
+    const val COLOR_RED = "red"
+    const val COLOR_BLUE = "blue"
+    const val COLOR_PURPLE = "purple"
+    const val COLOR_GREEN = "green"
+    const val COLOR_MONO = "mono"
+    const val COLOR_CUSTOM = "custom"
+
+    val COLORS = listOf(
+        COLOR_DYNAMIC, COLOR_RED, COLOR_BLUE, COLOR_PURPLE, COLOR_GREEN, COLOR_MONO, COLOR_CUSTOM
+    )
+
+    /** Preset seeds: Apple Music の赤, 青, 紫, 緑, モノクロ（ほぼ無彩色）。 */
+    private const val SEED_RED = 0xFFFA2D48.toInt()
+    private const val SEED_BLUE = 0xFF0A7CFF.toInt()
+    private const val SEED_PURPLE = 0xFF7C4DFF.toInt()
+    private const val SEED_GREEN = 0xFF12B76A.toInt()
+    private const val SEED_MONO = 0xFF3F444B.toInt()
+
+    fun color(context: Context): String {
+        val stored = prefs(context).getString(KEY_COLOR, COLOR_DYNAMIC)
+        return if (stored != null && COLORS.contains(stored)) stored else COLOR_DYNAMIC
+    }
+
+    fun setColor(context: Context, value: String) {
+        if (!COLORS.contains(value)) return
+        prefs(context).edit().putString(KEY_COLOR, value).apply()
+    }
+
+    fun isDynamic(context: Context): Boolean = color(context) == COLOR_DYNAMIC
+
+    /** カスタムRGB（0..255 ずつ）。 */
+    fun customRgb(context: Context): IntArray = intArrayOf(
+        prefs(context).getInt(KEY_R, 10).coerceIn(0, 255),
+        prefs(context).getInt(KEY_G, 124).coerceIn(0, 255),
+        prefs(context).getInt(KEY_B, 255).coerceIn(0, 255)
+    )
+
+    fun setCustomRgb(context: Context, r: Int, g: Int, b: Int) {
+        prefs(context).edit()
+            .putInt(KEY_R, r.coerceIn(0, 255))
+            .putInt(KEY_G, g.coerceIn(0, 255))
+            .putInt(KEY_B, b.coerceIn(0, 255))
+            .apply()
+    }
+
+    /** The colour every role is derived from; null for ダイナミック. */
+    fun seed(context: Context): Int? = when (color(context)) {
+        COLOR_RED -> SEED_RED
+        COLOR_BLUE -> SEED_BLUE
+        COLOR_PURPLE -> SEED_PURPLE
+        COLOR_GREEN -> SEED_GREEN
+        COLOR_MONO -> SEED_MONO
+        COLOR_CUSTOM -> {
+            val rgb = customRgb(context)
+            Color.rgb(rgb[0], rgb[1], rgb[2])
+        }
+
+        else -> null
+    }
+
+    // --------------------------------------------------------------- 配色 --
+
+    /** The M3 colour roles the settings screen paints with. */
+    data class Scheme(
+        val primary: Int,
+        val onPrimary: Int,
+        val primaryContainer: Int,
+        val onPrimaryContainer: Int,
+        val secondaryContainer: Int,
+        val onSecondaryContainer: Int,
+        val surface: Int,
+        val surfaceContainer: Int,
+        val surfaceContainerHigh: Int,
+        val surfaceVariant: Int,
+        val onSurface: Int,
+        val onSurfaceVariant: Int,
+        val outline: Int,
+        val outlineVariant: Int
+    )
+
+    /** いまの設定から配色を組む。ダイナミックならテーマの色をそのまま返す。 */
+    fun scheme(context: Context, dark: Boolean = isNight(context)): Scheme {
+        val seed = seed(context) ?: return fromTheme(context, dark)
+        return fromSeed(seed, dark)
+    }
+
+    /**
+     * 種の色から役割を組む。彩度はそのまま活かし、明度だけ M3 のトーンに寄せる
+     * （primary はライト 48% / ダーク 76%）。無彩色の種ならモノクロになる。
+     */
+    fun fromSeed(seed: Int, dark: Boolean): Scheme {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(seed, hsv)
+        val h = hsv[0]
+        val s = hsv[1]
+
+        return if (!dark) {
+            val primary = hsl(h, (s * 0.95f).coerceAtLeast(if (s < 0.06f) 0f else 0.42f), 0.48f)
+            val primaryContainer = hsl(h, (s * 0.55f).coerceIn(0f, 0.55f), 0.91f)
+            val secondaryContainer = hsl(h, (s * 0.28f).coerceIn(0f, 0.32f), 0.93f)
+            Scheme(
+                primary = primary,
+                onPrimary = inkFor(primary),
+                primaryContainer = primaryContainer,
+                onPrimaryContainer = hsl(h, (s * 0.70f).coerceIn(0f, 0.75f), 0.22f),
+                secondaryContainer = secondaryContainer,
+                onSecondaryContainer = hsl(h, (s * 0.40f).coerceIn(0f, 0.45f), 0.24f),
+                surface = hsl(h, (s * 0.07f).coerceIn(0f, 0.10f), 0.965f),
+                surfaceContainer = hsl(h, (s * 0.05f).coerceIn(0f, 0.08f), 0.995f),
+                surfaceContainerHigh = hsl(h, (s * 0.05f).coerceIn(0f, 0.08f), 0.94f),
+                surfaceVariant = hsl(h, (s * 0.06f).coerceIn(0f, 0.09f), 0.90f),
+                onSurface = hsl(h, 0.10f, 0.09f),
+                onSurfaceVariant = hsl(h, (s * 0.10f).coerceIn(0f, 0.10f) + 0.02f, 0.42f),
+                outline = hsl(h, 0.05f, 0.58f),
+                outlineVariant = hsl(h, 0.05f, 0.87f)
+            )
+        } else {
+            val primary = hsl(h, (s * 0.90f).coerceAtLeast(if (s < 0.06f) 0f else 0.40f), 0.76f)
+            Scheme(
+                primary = primary,
+                onPrimary = hsl(h, (s * 0.70f).coerceIn(0f, 0.70f), 0.16f),
+                primaryContainer = hsl(h, (s * 0.60f).coerceIn(0f, 0.60f), 0.30f),
+                onPrimaryContainer = hsl(h, (s * 0.40f).coerceIn(0f, 0.45f), 0.92f),
+                secondaryContainer = hsl(h, (s * 0.22f).coerceIn(0f, 0.28f), 0.27f),
+                onSecondaryContainer = hsl(h, (s * 0.35f).coerceIn(0f, 0.40f), 0.90f),
+                surface = hsl(h, (s * 0.10f).coerceIn(0f, 0.12f), 0.075f),
+                surfaceContainer = hsl(h, (s * 0.08f).coerceIn(0f, 0.10f), 0.115f),
+                surfaceContainerHigh = hsl(h, (s * 0.08f).coerceIn(0f, 0.10f), 0.17f),
+                surfaceVariant = hsl(h, (s * 0.07f).coerceIn(0f, 0.09f), 0.24f),
+                onSurface = hsl(h, 0.05f, 0.93f),
+                onSurfaceVariant = hsl(h, 0.05f, 0.74f),
+                outline = hsl(h, 0.05f, 0.55f),
+                outlineVariant = hsl(h, 0.06f, 0.30f)
+            )
+        }
+    }
+
+    /** テーマ（DynamicColors 適用後）の色を、そのまま役割として読む。 */
+    fun fromTheme(context: Context, dark: Boolean): Scheme {
+        fun attr(id: Int, fallback: Int): Int {
+            val ta = context.obtainStyledAttributes(intArrayOf(id))
+            return try {
+                ta.getColor(0, fallback)
+            } finally {
+                ta.recycle()
+            }
+        }
+        val onSurface = attr(com.google.android.material.R.attr.colorOnSurface, if (dark) 0xFFE6E1E5.toInt() else 0xFF1C1B1F.toInt())
+        return Scheme(
+            primary = attr(com.google.android.material.R.attr.colorPrimary, 0xFF0A7CFF.toInt()),
+            onPrimary = attr(com.google.android.material.R.attr.colorOnPrimary, 0xFFFFFFFF.toInt()),
+            primaryContainer = attr(com.google.android.material.R.attr.colorPrimaryContainer, 0xFFD7E8FF.toInt()),
+            onPrimaryContainer = attr(com.google.android.material.R.attr.colorOnPrimaryContainer, 0xFF00284F.toInt()),
+            secondaryContainer = attr(com.google.android.material.R.attr.colorSecondaryContainer, 0xFFE8DEF8.toInt()),
+            onSecondaryContainer = attr(com.google.android.material.R.attr.colorOnSecondaryContainer, 0xFF1D192B.toInt()),
+            surface = attr(com.google.android.material.R.attr.colorSurface, if (dark) 0xFF121316.toInt() else 0xFFF2F3F5.toInt()),
+            surfaceContainer = attr(com.google.android.material.R.attr.colorSurfaceContainerLow, if (dark) 0xFF1B1C20.toInt() else 0xFFFFFFFF.toInt()),
+            surfaceContainerHigh = attr(com.google.android.material.R.attr.colorSurfaceContainerHigh, if (dark) 0xFF2A2B31.toInt() else 0xFFE6E7EA.toInt()),
+            surfaceVariant = attr(com.google.android.material.R.attr.colorSurfaceVariant, if (dark) 0xFF43464E.toInt() else 0xFFE0E3E8.toInt()),
+            onSurface = onSurface,
+            onSurfaceVariant = attr(com.google.android.material.R.attr.colorOnSurfaceVariant, if (dark) 0xFFC4C7CF.toInt() else 0xFF6C737C.toInt()),
+            outline = attr(com.google.android.material.R.attr.colorOutline, 0xFF8E9099.toInt()),
+            outlineVariant = attr(com.google.android.material.R.attr.colorOutlineVariant, if (dark) 0xFF3A3D44.toInt() else 0xFFE0E3E8.toInt())
+        )
+    }
+
+    /**
+     * 画面に塗る。`previous` は前回塗った配色（初回はテーマの色）。
+     * 塗ったあとの配色を返すので、次に呼ぶときはそれを渡す。
+     */
+    fun applyTo(activity: Activity, previous: Scheme? = null): Scheme {
+        val dark = isNight(activity)
+        val next = scheme(activity, dark)
+        val old = previous ?: fromTheme(activity, dark)
+        if (old == next) return next
+
+        skin(activity.window.decorView, old, next)
+        activity.window?.let { window ->
+            window.statusBarColor = next.surface
+            window.navigationBarColor = next.surface
+            window.setBackgroundDrawable(ColorDrawable(next.surface))
+            WindowCompat.getInsetsController(window, window.decorView)
+                .isAppearanceLightStatusBars = !dark
+            WindowCompat.getInsetsController(window, window.decorView)
+                .isAppearanceLightNavigationBars = !dark
+        }
+        return next
+    }
+
+    /** View の木をたどって、テーマ色に一致する色だけを新しい役割色に差し替える。 */
+    private fun skin(view: View, old: Scheme, next: Scheme) {
+        if (view is TextView) {
+            val current = view.currentTextColor
+            val mapped = when (current) {
+                old.onSurface -> next.onSurface
+                old.onSurfaceVariant -> next.onSurfaceVariant
+                old.primary -> next.primary
+                old.onPrimary -> next.onPrimary
+                old.onPrimaryContainer -> next.onPrimaryContainer
+                old.onSecondaryContainer -> next.onSecondaryContainer
+                else -> null
+            }
+            if (mapped != null) view.setTextColor(mapped)
+        }
+
+        when (view) {
+            is MaterialButton -> {
+                view.backgroundTintList?.defaultColor?.let { tint ->
+                    when (tint) {
+                        old.primary -> view.backgroundTintList = ColorStateList.valueOf(next.primary)
+                        old.primaryContainer ->
+                            view.backgroundTintList = ColorStateList.valueOf(next.primaryContainer)
+                        old.secondaryContainer ->
+                            view.backgroundTintList = ColorStateList.valueOf(next.secondaryContainer)
+                    }
+                }
+                view.strokeColor?.defaultColor?.let { stroke ->
+                    if (stroke == old.outline || stroke == old.primary) {
+                        view.strokeColor = ColorStateList.valueOf(next.outline)
+                    }
+                }
+            }
+
+            is MaterialSwitch -> {
+                view.thumbTintList = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(next.onPrimary, next.outline)
+                )
+                view.trackTintList = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(next.primary, next.surfaceVariant)
+                )
+            }
+
+            is Slider -> {
+                view.thumbTintList = ColorStateList.valueOf(next.primary)
+                view.trackActiveTintList = ColorStateList.valueOf(next.primary)
+                view.trackInactiveTintList = ColorStateList.valueOf(next.surfaceVariant)
+                view.haloTintList = ColorStateList.valueOf(withAlpha(next.primary, 0x26))
+            }
+
+            is TabLayout -> {
+                view.setSelectedTabIndicatorColor(next.primary)
+                view.setTabTextColors(next.onSurfaceVariant, next.primary)
+                view.setTabRippleColor(ColorStateList.valueOf(withAlpha(next.primaryContainer, 0x66)))
+                view.setBackgroundColor(next.surface)
+            }
+        }
+
+        if (view is MaterialCardView) {
+            val card = view.cardBackgroundColor.defaultColor
+            when (card) {
+                old.surfaceContainer -> view.setCardBackgroundColor(next.surfaceContainer)
+                old.surfaceContainerHigh -> view.setCardBackgroundColor(next.surfaceContainerHigh)
+                old.surface -> view.setCardBackgroundColor(next.surface)
+            }
+            // MaterialCardView.getStrokeColor() は int（ColorStateList ではない）。
+            val stroke = view.strokeColor
+            if (stroke == old.outlineVariant) view.strokeColor = next.outlineVariant
+        }
+
+        val background = view.background
+        if (background is ColorDrawable) {
+            when (background.color) {
+                old.surface -> view.setBackgroundColor(next.surface)
+                old.surfaceContainer -> view.setBackgroundColor(next.surfaceContainer)
+            }
+        } else if (background is GradientDrawable) {
+            // badge_bg / value_pill のような「テーマ色の塗り」の形。
+            when (background.color?.defaultColor) {
+                old.primaryContainer ->
+                    view.backgroundTintList = ColorStateList.valueOf(next.primaryContainer)
+                old.secondaryContainer ->
+                    view.backgroundTintList = ColorStateList.valueOf(next.secondaryContainer)
+            }
+        }
+
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) skin(view.getChildAt(i), old, next)
+        }
+    }
+
+    // ------------------------------------------------------------- helpers --
+
+    /** White or near-black, whichever reads better on [color]. */
+    private fun inkFor(color: Int): Int = if (luminance(color) > 0.34f) 0xFF12141A.toInt() else Color.WHITE
+
+    fun luminance(color: Int): Float {
+        fun channel(c: Int): Float {
+            val v = c / 255f
+            return if (v <= 0.03928f) v / 12.92f
+            else Math.pow(((v + 0.055) / 1.055).toDouble(), 2.4).toFloat()
+        }
+        return 0.2126f * channel(Color.red(color)) +
+            0.7152f * channel(Color.green(color)) +
+            0.0722f * channel(Color.blue(color))
+    }
+
+    fun withAlpha(color: Int, alpha: Int): Int =
+        (color and 0x00FFFFFF) or ((alpha.coerceIn(0, 255)) shl 24)
+
+    /** HSL → ARGB。M3 のトーンを明度で近似するための小さな変換。 */
+    fun hsl(hue: Float, saturation: Float, lightness: Float): Int {
+        val h = ((hue % 360f) + 360f) % 360f
+        val s = saturation.coerceIn(0f, 1f)
+        val l = lightness.coerceIn(0f, 1f)
+        val c = (1f - Math.abs(2f * l - 1f)) * s
+        val x = c * (1f - Math.abs(((h / 60f) % 2f) - 1f))
+        val m = l - c / 2f
+        val r: Float
+        val g: Float
+        val b: Float
+        when {
+            h < 60f -> { r = c; g = x; b = 0f }
+            h < 120f -> { r = x; g = c; b = 0f }
+            h < 180f -> { r = 0f; g = c; b = x }
+            h < 240f -> { r = 0f; g = x; b = c }
+            h < 300f -> { r = x; g = 0f; b = c }
+            else -> { r = c; g = 0f; b = x }
+        }
+        fun ch(value: Float): Int = ((value + m) * 255f).toInt().coerceIn(0, 255)
+        return Color.argb(255, ch(r), ch(g), ch(b))
+    }
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+}

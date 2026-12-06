@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- タップの波紋（v2.0-beta2）: 正円・半径 18dp・極薄。
+     前は ImageView の横長の枠いっぱいに広がる楕円で、押すと横に伸びた
+     白い帯が見えていた。android:radius で 36dp の正円に固定し、色も
+     #33FFFFFF → #14FFFFFF（8%）まで落として、ほぼ気付かない濃さにした。 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#14FFFFFF"
+    android:radius="18dp">
+    <item android:id="@android:id/mask">
+        <shape android:shape="oval">
+            <solid android:color="#FFFFFFFF" />
+        </shape>
+    </item>
+</ripple>

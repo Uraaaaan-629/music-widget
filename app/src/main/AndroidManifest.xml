@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- v2.1-beta2: アプリ内アップデートを廃止したので、INTERNET と
+         REQUEST_INSTALL_PACKAGES（＝Play プロテクトに警告される原因）は
+         どちらも持ちません。曲情報は MediaSession（通知へのアクセス）から
+         読むだけで、ネットワークも使わない。 -->
+
+    <!-- Android 11+ package visibility: needed for getLaunchIntentForPackage()
+         to resolve each supported player. -->
+    <queries>
+        <package android:name="com.apple.android.music" />
+        <package android:name="com.spotify.music" />
+        <package android:name="com.amazon.mp3" />
+        <package android:name="jp.linecorp.linemusic.android" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="fm.awa.liverpool" />
+        <package android:name="com.soundcloud.android" />
+        <package android:name="com.nintendo.znba" />
+        <package android:name="jp.nicovideo.nicobox" />
+    </queries>
+
+    <application
+        android:name=".WidgetApp"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true"
+        android:theme="@style/AppTheme">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- v2.1-beta3.0.1: 落ちたときの原因表示。Compose も AppCompat も
+             使わない素の Activity なので、本体がどんな理由で落ちても出せる。
+             外から開けないよう exported=false。 -->
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false"
+            android:label="@string/crash_screen_label"
+            android:theme="@style/CrashTheme"
+            android:excludeFromRecents="true" />
+
+        <receiver
+            android:name=".MusicWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/music_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".MaterialMusicWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_m3_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/music_widget_m3_info" />
+        </receiver>
+
+        <receiver
+            android:name=".MediaActionReceiver"
+            android:exported="false" />
+
+        <service
+            android:name=".MusicNotificationListener"
+            android:exported="true"
+            android:label="@string/notification_service_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+    </application>
+
+</manifest>

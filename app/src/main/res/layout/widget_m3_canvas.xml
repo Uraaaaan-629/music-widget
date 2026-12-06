@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1-beta1: ビットマップ描画のスタイル（円形・レコード）用の共通レイアウト。
+
+     見た目は M3Canvas が1枚の Bitmap に描き、この ImageView に貼る。
+     RemoteViews には自由な配置が無いので、⏮ ▶ ⏭ のタップ範囲は
+     「wrapper（match_parent）の padding で切り抜いた透明な View」で作る。
+     padding は WidgetUpdater が実寸から計算して入れる（全 API レベルで動く）。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <ImageView
+        android:id="@+id/widget_canvas"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:contentDescription="@string/cd_album_art" />
+
+    <FrameLayout
+        android:id="@+id/widget_hit_wrap_prev"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <!-- v3.1-beta2: `<View>` は RemoteViews が inflate できない（許可クラス外）ので
+             ImageView（src なし＝透明）に変えた。ここが「ウィジェットを追加できませんでした。」
+             の原因だった。 -->
+        <ImageView
+            android:id="@+id/widget_prev"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/cd_previous" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/widget_hit_wrap_play"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <ImageView
+            android:id="@+id/widget_play"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/cd_toggle" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/widget_hit_wrap_next"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <ImageView
+            android:id="@+id/widget_next"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/cd_next" />
+    </FrameLayout>
+
+    <!-- v3.1-beta1: 進み具合のバーはウィジェットの底辺ぴったり。角丸の中で
+         見えるよう、ビットマップ側で左右を少し内側にして描く。 -->
+    <ImageView
+        android:id="@+id/widget_progress"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="0dp"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+</FrameLayout>

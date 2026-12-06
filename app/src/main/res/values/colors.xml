@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="accent">#0A7CFF</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="accent_container">#D7E8FF</color>
+    <color name="on_accent_container">#00284F</color>
+    <color name="page_bg">#F2F3F5</color>
+    <color name="card_bg">#FFFFFF</color>
+    <color name="text_primary">#15171A</color>
+    <color name="text_secondary">#6C737C</color>
+    <color name="ok">#17B26A</color>
+    <color name="off">#F04438</color>
+    <color name="widget_text">#FFFFFFFF</color>
+
+    <!-- One UI widget surface. Drawn opaque; the visible strength comes from
+         ImageView.setImageAlpha (透明=0 / 半透明=スライダー / 背景あり=255). -->
+    <color name="widget_bg_base">#FF1C1D22</color>
+
+    <!-- Material 3 widget: baseline M3 tonal palette (used below Android 12,
+         where Material You dynamic colours do not exist yet). -->
+    <color name="m3_surface">#FFFBFE</color>
+    <color name="m3_on_surface">#1C1B1F</color>
+    <color name="m3_on_surface_variant">#49454F</color>
+    <color name="m3_accent">#EADDFF</color>
+    <color name="m3_on_accent">#21005D</color>
+
+    <!-- Material 3 デザイン: ダーク / ライト固定パレット（ダイナミックは上の
+         m3_* をそのまま使い、Android 12+ では壁紙の色になる）。 -->
+    <color name="m3_dark_surface">#FF1C1B1F</color>
+    <color name="m3_dark_on_surface">#FFE6E1E5</color>
+    <color name="m3_dark_accent">#FF4F378B</color>
+    <color name="m3_dark_on_accent">#FFEADDFF</color>
+    <color name="m3_light_surface">#FFF7F2FA</color>
+    <color name="m3_light_on_surface">#FF1C1B1F</color>
+    <color name="m3_light_accent">#FFEADDFF</color>
+    <color name="m3_light_on_accent">#FF21005D</color>
+
+    <!-- 入力欄などの控えめな面。文字色（text_primary / text_secondary）と
+         必ずセットで使う: values-night 側で暗い面に切り替わる。 -->
+    <color name="surface_subtle">#F2F3F5</color>
+    <color name="surface_subtle_stroke">#E0E3E8</color>
+
+    <!-- Background selector -->
+    <color name="seg_container">#E9EAEE</color>
+    <color name="seg_selected">#FFFFFF</color>
+</resources>

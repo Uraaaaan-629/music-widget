@@ -1,0 +1,349 @@
+package com.musicwidget.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadata
+import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+
+/**
+ * Last known "now playing" state of the player the widget is following.
+ *
+ * v1.3: Apple Music, Spotify, Amazon Music and LINE MUSIC all publish their
+ * playback through a MediaSession, so any of them can drive the widget. The
+ * package that owns the session being followed is kept in [packageName] so that
+ * tapping the widget opens the right app.
+ *
+ * Both the notification listener (long lived) and the widget provider (short
+ * lived) write into this singleton so a widget update always has something to
+ * show.
+ */
+object NowPlaying {
+
+    const val APPLE_MUSIC_PACKAGE = "com.apple.android.music"
+    const val SPOTIFY_PACKAGE = "com.spotify.music"
+    const val AMAZON_MUSIC_PACKAGE = "com.amazon.mp3"
+    const val LINE_MUSIC_PACKAGE = "jp.linecorp.linemusic.android"
+
+    // v3.1.1: 対応アプリを 4 → 9 に拡大（本人の「YTMとAWA/SoundCloudは頼む」
+    // 「Nintendo Music・ボカコレも」）。通常の YouTube（com.google.android.youtube）は
+    // 動画アプリなので入れない。
+    const val YOUTUBE_MUSIC_PACKAGE = "com.google.android.apps.youtube.music"
+    const val AWA_PACKAGE = "fm.awa.liverpool"
+    const val SOUNDCLOUD_PACKAGE = "com.soundcloud.android"
+    const val NINTENDO_MUSIC_PACKAGE = "com.nintendo.znba"
+    const val BOKACOLLE_PACKAGE = "jp.nicovideo.nicobox"
+
+    /** Players the widget can read and control, in the order we prefer them. */
+    val SUPPORTED_PACKAGES = listOf(
+        APPLE_MUSIC_PACKAGE,
+        SPOTIFY_PACKAGE,
+        YOUTUBE_MUSIC_PACKAGE,
+        AMAZON_MUSIC_PACKAGE,
+        LINE_MUSIC_PACKAGE,
+        AWA_PACKAGE,
+        SOUNDCLOUD_PACKAGE,
+        NINTENDO_MUSIC_PACKAGE,
+        BOKACOLLE_PACKAGE
+    )
+
+    fun isSupported(packageName: String?): Boolean =
+        packageName != null && SUPPORTED_PACKAGES.contains(packageName)
+
+    /** v2.0-beta3: 対応アプリのうち、ユーザーがオンにしているものか。 */
+    fun isEnabled(context: Context, packageName: String?): Boolean =
+        WidgetPrefs.isPlayerEnabled(context, packageName)
+
+    @Volatile
+    var hasSession: Boolean = false
+
+    /** Package of the app the widget is currently following. */
+    @Volatile
+    var packageName: String = APPLE_MUSIC_PACKAGE
+
+    /** Track title only. Empty when nothing is playing. */
+    @Volatile
+    var title: String = ""
+
+    /**
+     * v2.1: アーティスト名（無ければアルバムのアーティスト、それも無ければ
+     * 通知のサブタイトル）。設定で表示を切れる。空なら何も出しません。
+     */
+    @Volatile
+    var artist: String = ""
+
+    @Volatile
+    var isPlaying: Boolean = false
+
+    @Volatile
+    var albumArt: Bitmap? = null
+
+    /**
+     * v2.1-beta5: グレースピリオド（曲送り直後のチカつき防止）。
+     *
+     * Apple Music は曲を変えた瞬間に「新しい曲名・null のジャケ写」を送り、
+     * 0.5〜1.5 秒あとにもう一度ジャケ写付きで送ってくる。素直に null を
+     * 反映すると、その間だけグレーの ♪ にチカッと落ちてしまう。
+     *
+     * そこで「ジャケ写が消えた」通知を受けたら [ART_GRACE_MS] は前のジャケ写を
+     * そのまま残し、その間に新しいジャケ写が来たら差し替える。来なかったときだけ
+     * ♪ に落とす。[artToken] で世代管理しているので、連続でスキップしても
+     * 古いタイマーが新しいジャケ写を消すことはない。
+     */
+    private const val ART_GRACE_MS = 1500L
+
+    private val artHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var artToken: Int = 0
+
+    /** グレースの末に本当にジャケ写が無くなったときの通知（ウィジェットの塗り直し用）。 */
+    @Volatile
+    var onArtExpired: (() -> Unit)? = null
+
+    // ------------------------------------------------- 曲の進み具合 --
+
+    /** 曲の長さ（ミリ秒）。分からないときは 0。 */
+    @Volatile
+    var durationMs: Long = 0L
+        private set
+
+    @Volatile
+    private var positionMs: Long = 0L
+
+    @Volatile
+    private var positionAtElapsed: Long = 0L
+
+    @Volatile
+    private var playbackSpeed: Float = 0f
+
+    /**
+     * v2.1-beta5: いまの進み具合（0..1）。長さが分からないときは -1 を返し、
+     * プログレスバーを出さない。再生中は経過時間から伸ばすので、20〜30 秒ごとの
+     * 塗り直しでもバーがちゃんと進んで見える。
+     *
+     * v3.1-beta8: 計算は [ProgressSync] に移した（1秒ごとの更新をテストできる）。
+     */
+    fun progressFraction(): Float = ProgressSync.fraction(
+        positionMs = positionMs,
+        playbackSpeed = playbackSpeed,
+        elapsedMs = SystemClock.elapsedRealtime() - positionAtElapsed,
+        durationMs = durationMs
+    )
+
+    /**
+     * v3.1-beta8: 1秒ティックのたびに、再生位置をセッションの値で補正する。
+     * （位置はセッション側でも秒単位でしか更新されないことがあるので、
+     *   毎秒読み直してずれを溜めない。）再生/停止の判定には触らない。
+     */
+    fun syncPosition(state: PlaybackState?) {
+        if (state == null) {
+            playbackSpeed = 0f
+            return
+        }
+        positionMs = state.position.coerceAtLeast(0L)
+        positionAtElapsed = SystemClock.elapsedRealtime()
+        playbackSpeed = ProgressSync.speedFor(
+            ProgressSync.isPlayingState(state.state),
+            state.playbackSpeed
+        )
+    }
+
+    /**
+     * v2.1-beta3.0.4: 最後に聴いた曲を残すための Context。
+     * ウィジェットはプロセスが切れたあとに起こされるので、メモリの値だけでは
+     * 曲名・ジャケ写が消えてしまう（[LastTrack] が受け皿）。
+     */
+    @Volatile
+    private var appContext: Context? = null
+
+    fun attach(context: Context) {
+        if (appContext == null) appContext = context.applicationContext
+    }
+
+    /** メモリが空（プロセスが切り替わった）のときだけ、最後の曲を戻す。 */
+    fun restoreLast(context: Context) {
+        attach(context)
+        if (title.isBlank() && albumArt == null) LastTrack.restore(context)
+    }
+
+    /**
+     * v2.0-beta2: 直前にタップしたときの向きと、その楽観的な状態を守る期限。
+     *
+     * Apple Music は再生/停止の直後に BUFFERING や 古い PAUSED を 100〜400ms
+     * だけ返すことがあり、そのままだとアイコンが ▶→⏸→▶→⏸ と暴れる。
+     * タップから 0.8 秒間はセッションの揺れを無視して、タップした向きを保つ。
+     */
+    @Volatile
+    private var optimisticPlaying: Boolean = false
+
+    @Volatile
+    private var optimisticUntilMs: Long = 0L
+
+    private const val OPTIMISTIC_HOLD_MS = 800L
+
+    /**
+     * v2.1-beta2: セッションが消えたときに、曲名・アーティスト・ジャケットは
+     * **最後に読めたもの（＝ホームのウィジェットに出ていた曲）を残す**。
+     *
+     * ここで全部空にすると、同じ瞬間の One UI ウィジェットは「Really Really」
+     * なのに、Material 3 側やプレビューだけがサンプル（夜に駆ける / YOASOBI）に
+     * 戻る、という食い違いが起きていた。再生状態だけ false にして、
+     * 「同期している」見た目を保つ。
+     */
+    fun clear() {
+        hasSession = false
+        isPlaying = false
+        optimisticUntilMs = 0L
+        playbackSpeed = 0f
+    }
+
+    /** 完全に空にする（リセット用。通常のセッション終了では使わない）。 */
+    fun reset() {
+        clear()
+        artToken++
+        packageName = APPLE_MUSIC_PACKAGE
+        title = ""
+        artist = ""
+        durationMs = 0L
+        positionMs = 0L
+        albumArt = null
+    }
+
+    /**
+     * ユーザーが再生/停止をタップした瞬間に呼ぶ。アイコンはすぐ切り替わり、
+     * 本物の STATE_PLAYING が届くまではこの向きを保つ。
+     */
+    fun markToggled(playing: Boolean) {
+        optimisticPlaying = playing
+        optimisticUntilMs = SystemClock.elapsedRealtime() + OPTIMISTIC_HOLD_MS
+        isPlaying = playing
+    }
+
+    @Suppress("DEPRECATION")
+    fun applyMetadata(metadata: MediaMetadata?) {
+        if (metadata == null) {
+            // セッションそのものが消えたときは、曲送りではないので即座に空にする。
+            artToken++
+            title = ""
+            artist = ""
+            durationMs = 0L
+            albumArt = null
+            return
+        }
+        title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            ?: ""
+        artist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            ?: ""
+        durationMs = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION)
+        val art = metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        if (art != null) {
+            artToken++
+            albumArt = art
+        } else if (albumArt != null) {
+            // v2.1-beta5: 曲送り直後の「ジャケ写なし」は 1.5 秒だけ前の絵を保つ。
+            val token = ++artToken
+            artHandler.postDelayed({
+                if (token == artToken && albumArt != null) {
+                    albumArt = null
+                    onArtExpired?.invoke()
+                }
+            }, ART_GRACE_MS)
+        }
+        // v2.1-beta3.0.4: プロセスが終わってもウィジェットに曲名・ジャケ写が
+        // 残るように、最後の曲をディスクにも書いておく。
+        appContext?.let { LastTrack.save(it, title, artist, albumArt) }
+        // v2.0-beta3: ジャケ写が届いた瞬間に、One UI の各サイズぶんの
+        // 「ジャケ写ぼかし」を裏のスレッドで先に作っておく。ウィジェットが
+        // 描くころにはキャッシュに当たるので、曲送りの背景が遅れない。
+        if (art != null) {
+            val sat = appContext?.let { WidgetPrefs.saturationFactor(WidgetPrefs.bgSaturationPercent(it)) }
+            WidgetBackground.prewarmAlbumBlur(art, sat ?: 1.56f)
+        }
+    }
+
+    /**
+     * セッションの再生状態を反映する。ただしタップ直後のホールド中は、
+     * 「鳴っている側」の状態だけを受け取り、PAUSED / NONE のような揺れは捨てる。
+     */
+    fun applyPlaybackState(state: PlaybackState?) {
+        val s = state?.state
+        // v2.1-beta5: プログレスバー用に、位置・速度・その時刻を覚える。
+        if (state != null) {
+            positionMs = state.position.coerceAtLeast(0L)
+            positionAtElapsed = SystemClock.elapsedRealtime()
+            // v3.1-beta8: 再生中に速度 0 が返ってもバーを止めない（ProgressSync）。
+            playbackSpeed = ProgressSync.speedFor(
+                ProgressSync.isPlayingState(s),
+                state.playbackSpeed
+            )
+        } else {
+            playbackSpeed = 0f
+        }
+        if (SystemClock.elapsedRealtime() < optimisticUntilMs) {
+            if (optimisticPlaying) {
+                // ホールド中は「再生側」だけ受け付ける。
+                if (s == PlaybackState.STATE_PLAYING) {
+                    isPlaying = true
+                    optimisticUntilMs = 0L
+                } else if (isPlayingState(s)) {
+                    isPlaying = true
+                }
+            }
+            // 一時停止を押した直後の古い PLAYING / PAUSED は無視する。
+            return
+        }
+        isPlaying = isPlayingState(s)
+    }
+
+    /**
+     * 再生中と見なす状態。BUFFERING / CONNECTING も「鳴る方向」なので
+     * 再生中として扱う（シークや回線待ちの間にアイコンが戻らないように）。
+     */
+    fun isPlayingState(state: Int?): Boolean {
+        return state == PlaybackState.STATE_PLAYING ||
+            state == PlaybackState.STATE_BUFFERING ||
+            state == PlaybackState.STATE_CONNECTING
+    }
+
+    /**
+     * One-shot read straight from the active media session of a supported
+     * player. Safe to call from anywhere: returns false when notification access
+     * is missing or none of the players has a session (e.g. never opened since
+     * boot).
+     */
+    fun refresh(context: Context): Boolean {
+        attach(context)
+        val controller = SessionAccess.activeController(context) ?: return false
+        hasSession = true
+        packageName = controller.packageName
+        applyMetadata(controller.metadata)
+        applyPlaybackState(controller.playbackState)
+        return true
+    }
+
+    /**
+     * v2.1-beta2: プレビューの直前に必ず本物のセッションを読み直す。
+     * 読めなかったときは、通知リスナーに購読先を選び直させる（通知が来るまで
+     * 待たずに、アプリを開いた時点で曲名・ジャケットを取り戻す）。
+     */
+    fun refreshOrRebind(context: Context): Boolean {
+        if (refresh(context)) return true
+        try {
+            context.startService(
+                android.content.Intent(context, MusicNotificationListener::class.java)
+                    .setAction(MusicNotificationListener.ACTION_REBIND)
+            )
+        } catch (e: Exception) {
+            // 起こせない端末では、次の通知で自然に追いつく。
+        }
+        return refresh(context)
+    }
+}

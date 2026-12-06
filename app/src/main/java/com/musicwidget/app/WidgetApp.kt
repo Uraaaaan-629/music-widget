@@ -1,0 +1,107 @@
+package com.musicwidget.app
+
+import android.app.Application
+import android.os.Build
+import android.util.Log
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * v2.0: the settings screen is a Material Design 3 app.
+ *
+ * v2.1-beta3.0.1: アプリの起動を不安定にしていた AppCompat の仕組みを全部外した。
+ *  - 画面は 100% Jetpack Compose。表示モード（端末 / ライト / ダーク）と
+ *    テーマカラーは [ComposeTheme] の中で完結する。
+ *  - `AppCompatDelegate.setDefaultNightMode` / `DynamicColors.applyToActivitiesIfAvailable`
+ *    は AppCompatActivity を前提にしていて、Compose だけの画面（ComponentActivity）
+ *    では効かないうえ、起動直後に触るには危ないので呼ばない。
+ *  - 代わりに、落ちたときの原因が実機で分かるように
+ *    `Thread.setDefaultUncaughtExceptionHandler` を登録し、[CrashActivity] を出す。
+ */
+class WidgetApp : Application() {
+
+    override fun onCreate() {
+        super.onCreate()
+
+        // 何より先に入れる。起動直後に落ちてもエラーが画面に残るように。
+        installCrashHandler()
+
+        // v2.1-beta2: アプリ内アップデートを廃止した。以前のバージョンが保存した
+        // 更新用トークン（update_prefs / github_token）は誰も読まないので、
+        // 端末に残さないようにここで消す。
+        try {
+            deleteSharedPreferences("update_prefs")
+        } catch (e: Exception) {
+            // 消せなくても動作には影響しない。
+        }
+    }
+
+    // --------------------------------------------------------------- クラッシュ --
+
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                handleCrash(thread, error)
+            } catch (t: Throwable) {
+                Log.e(TAG, "the crash handler itself failed", t)
+            }
+            // 壊れた状態のまま動かさない。エラー画面を出す要求を先に投げてから、
+            // 少し待ってプロセスを終わらせる（すぐ殺すと画面が出ないことがある）。
+            try {
+                Thread {
+                    try {
+                        Thread.sleep(800L)
+                    } catch (e: InterruptedException) {
+                        // 待てなければそのまま終了へ。
+                    }
+                    try {
+                        previous?.uncaughtException(thread, error)
+                    } catch (t: Throwable) {
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                    }
+                }.start()
+            } catch (t: Throwable) {
+                Log.e(TAG, "could not schedule the process exit", t)
+            }
+        }
+    }
+
+    /** エラー文を作って残し、[CrashActivity] を開く。 */
+    private fun handleCrash(thread: Thread, error: Throwable) {
+        val text = describe(thread, error)
+        CrashStore.save(this, BuildConfig.VERSION_NAME, text)
+        CrashActivity.launch(this, text)
+    }
+
+    private fun describe(thread: Thread, error: Throwable): String {
+        val trace = StringWriter()
+        try {
+            error.printStackTrace(PrintWriter(trace))
+        } catch (t: Throwable) {
+            trace.append(error.toString())
+        }
+        val time = try {
+            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.JAPAN).format(Date())
+        } catch (t: Throwable) {
+            ""
+        }
+        return buildString {
+            append("アプリ: Apple Music ウィジェット v").append(BuildConfig.VERSION_NAME)
+            append(" (versionCode ").append(BuildConfig.VERSION_CODE).append(")\n")
+            append("端末: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+            append(" / Android ").append(Build.VERSION.RELEASE)
+            append(" (API ").append(Build.VERSION.SDK_INT).append(")\n")
+            append("時刻: ").append(time).append('\n')
+            append("スレッド: ").append(thread.name).append("\n\n")
+            append(trace.toString())
+        }
+    }
+
+    private companion object {
+        const val TAG = "WidgetApp"
+    }
+}

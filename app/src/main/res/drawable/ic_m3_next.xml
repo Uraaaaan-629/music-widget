@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material 3: 次の曲（v2.0-beta2 で角を丸く）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M17.6,6.6 L17.6,17.4"
+        android:strokeColor="@color/m3_on_surface"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.5" />
+    <path
+        android:fillColor="@color/m3_on_surface"
+        android:pathData="M6.4,7.1 L6.4,16.9 L13.6,12 Z"
+        android:strokeColor="@color/m3_on_surface"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.4" />
+</vector>

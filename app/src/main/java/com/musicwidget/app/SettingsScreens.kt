@@ -1,0 +1,741 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.musicwidget.app
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+/**
+ * v2.2-beta 設定。
+ *
+ * 歯車 → **ModalBottomSheet**（ドラッグハンドルつき）でメニューを出し、
+ * 項目を押すとシートが閉じながら **パララックス横スライド** で詳細画面へ。
+ * 左上の戻る矢印（と端末の戻る）でメインに戻る。
+ */
+@Composable
+fun SettingsSheet(state: AppState) {
+    if (!state.sheetOpen) return
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+
+    fun go(route: Route) {
+        // 先に画面を進める: シートが下がりながら、奥で次の画面がスライドインする。
+        state.open(route)
+        scope.launch { sheetState.hide() }.invokeOnCompletion {
+            if (!sheetState.isVisible) state.sheetOpen = false
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { state.sheetOpen = false },
+        sheetState = sheetState,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        // v2.1-beta3.0.4: シートは少しだけ明るいグレー（surfaceContainer）、
+        // その上に「白い独立したカード」を並べる（参考画像のスタイル）。
+        containerColor = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        // 端末の戻るでも、シートはバネで下がってから閉じる（パッと消さない）。
+        BackHandler(enabled = true) {
+            scope.launch { sheetState.hide() }.invokeOnCompletion {
+                if (!sheetState.isVisible) state.sheetOpen = false
+            }
+        }
+        val context = LocalContext.current
+        val look = remember(state.revision, state.themeVersion) { Look.read(context) }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 30.dp)
+        ) {
+            Text(
+                stringRes(R.string.settings_title),
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 18.dp)
+            )
+
+            // シートが上がってきたあと、カードが上からすこしずつ遅れて出てくる。
+            var shown by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { shown = true }
+
+            SheetItem(
+                iconRes = R.drawable.ic_palette,
+                title = stringRes(R.string.app_theme_label),
+                subtitle = stringRes(R.string.sheet_theme_subtitle),
+                badge = SheetBadge.Theme,
+                shown = shown,
+                index = 0
+            ) { go(Route.THEME) }
+
+            SheetItem(
+                iconRes = R.drawable.ic_bell,
+                title = stringRes(R.string.section_prepare),
+                subtitle = stringRes(R.string.sheet_prepare_subtitle) + " ・ " + stringRes(
+                    if (state.granted) R.string.status_short_granted else R.string.status_short_denied
+                ),
+                badge = SheetBadge.Prepare,
+                shown = shown,
+                index = 1
+            ) { go(Route.PREPARE) }
+
+            SheetItem(
+                iconRes = R.drawable.ic_apps,
+                title = stringRes(R.string.players_label),
+                subtitle = stringRes(R.string.sheet_players_subtitle) + " ・ ${look.players.size}/${NowPlaying.SUPPORTED_PACKAGES.size}",
+                badge = SheetBadge.Players,
+                shown = shown,
+                index = 2
+            ) { go(Route.PLAYERS) }
+
+            SheetItem(
+                iconRes = R.drawable.ic_book,
+                title = stringRes(R.string.steps_title),
+                subtitle = stringRes(R.string.sheet_usage_subtitle),
+                badge = SheetBadge.Usage,
+                shown = shown,
+                index = 3
+            ) { go(Route.USAGE) }
+
+            SheetItem(
+                iconRes = R.drawable.ic_more,
+                title = stringRes(R.string.misc_title),
+                subtitle = stringRes(R.string.sheet_misc_subtitle),
+                badge = SheetBadge.Misc,
+                shown = shown,
+                index = 4
+            ) { go(Route.MISC) }
+
+            Spacer(Modifier.height(16.dp))
+            Text(
+                stringRes(R.string.settings_version, BuildConfig.VERSION_NAME),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp)
+            )
+        }
+    }
+}
+
+
+/**
+ * シートのカードの左に置く、パステルの丸バッジ。
+ *
+ * v2.1-beta3.0.4: 参考画像（天気アプリの設定）に合わせて、通常の4項目は
+ * **ブルー → インディゴ → ラベンダー**の同系色のパステルで少しずつ色味を変え、
+ * リセットだけは「危ない操作」と分かる淡い赤にした。
+ */
+enum class SheetBadge(val bg: Long, val ink: Long) {
+    Theme(0xFFD8E6FF, 0xFF15305B), // 淡いブルー — アプリテーマ
+    Prepare(0xFFD5DEFF, 0xFF1B2A66), // ブルー寄りのインディゴ — 準備
+    Players(0xFFDCD8FF, 0xFF2A2670), // インディゴ寄りのラベンダー — 対応アプリ
+    Usage(0xFFE7DBFF, 0xFF362068), // 淡いラベンダー — 使い方
+    Misc(0xFFE3E0EC, 0xFF2C2937), // 淡いグレー — その他（v3.1.1）
+    Reset(0xFFFDDBD7, 0xFF5B1411), // 淡いコーラル（赤系） — リセット
+    Privacy(0xFFD9EDE6, 0xFF10453A), // 淡いミント — プライバシーポリシー（v3.1.1）
+    Updates(0xFFE8E4D3, 0xFF413B1D) // 淡いサンド — 更新履歴（v3.1.1）
+}
+
+/**
+ * シートの1枚のカード。
+ *
+ * v2.1-beta3.0.4: 参考画像に合わせて、シートのグレーの上に **独立した白いカード**
+ * を 10dp の隙間で並べる形にした。左にパステルの丸バッジ（濃いアイコン）、
+ * 真ん中に大きめのタイトルと1行の薄いサブタイトル、右に「＞」。
+ */
+@Composable
+private fun SheetItem(
+    iconRes: Int,
+    title: String,
+    subtitle: String? = null,
+    badge: SheetBadge = SheetBadge.Theme,
+    shown: Boolean = true,
+    index: Int = 0,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.975f else 1f,
+        animationSpec = ExpressiveMotion.pressSpec(),
+        label = "sheetItemScale"
+    )
+    val chevron by animateFloatAsState(
+        targetValue = if (pressed) -72f else -90f,
+        animationSpec = ExpressiveMotion.pressSpec(),
+        label = "sheetChevron"
+    )
+    // 押したときだけ、白いカードがほんのり沈む。
+    val bg by animateColorAsState(
+        targetValue = if (pressed) MaterialTheme.colorScheme.surfaceContainerHigh
+        else MaterialTheme.colorScheme.surfaceContainerLowest,
+        animationSpec = ExpressiveMotion.defaultEffectsSpec(),
+        label = "sheetItemBg"
+    )
+    val badgeBg = Color(badge.bg)
+    val badgeInk = Color(badge.ink)
+
+    // 遅れて出てくる（0.04 秒ずつカスケード）。高さは変えないのでシートは伸びない。
+    androidx.compose.animation.AnimatedVisibility(
+        visible = shown,
+        enter = fadeIn(animationSpec = tween(220, delayMillis = 40 * index)) +
+            slideInVertically(animationSpec = tween(280, delayMillis = 40 * index)) { it / 4 }
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 5.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(RoundedCornerShape(24.dp))
+                .background(bg)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
+                    onClick = onClick
+                )
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(50.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = badgeInk,
+                    modifier = Modifier.size(27.dp)
+                )
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                subtitle?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_down),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = chevron }
+            )
+        }
+    }
+}
+
+// --------------------------------------------------------------- 詳細画面 --
+
+@Composable
+fun SettingsScreen(state: AppState, route: Route) {
+    val title = when (route) {
+        Route.THEME -> stringRes(R.string.app_theme_label)
+        Route.PREPARE -> stringRes(R.string.section_prepare)
+        Route.PLAYERS -> stringRes(R.string.players_label)
+        Route.USAGE -> stringRes(R.string.steps_title)
+        Route.MISC -> stringRes(R.string.misc_title)
+        Route.PRIVACY -> stringRes(R.string.privacy_title)
+        Route.UPDATES -> stringRes(R.string.updates_title)
+        Route.RESET -> stringRes(R.string.reset_title)
+        Route.MAIN -> stringRes(R.string.settings_title)
+    }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, bottom = 40.dp)
+    ) {
+        DetailHeader(title = title, onBack = { state.back() })
+        when (route) {
+            Route.THEME -> ThemeDetail(state)
+            Route.PREPARE -> PrepareDetail(state)
+            Route.PLAYERS -> PlayersDetail(state)
+            Route.USAGE -> UsageDetail()
+            Route.MISC -> MiscDetail(state)
+            Route.PRIVACY -> PrivacyDetail()
+            Route.UPDATES -> UpdatesDetail()
+            Route.RESET -> ResetDetail(state)
+            Route.MAIN -> Unit
+        }
+    }
+}
+
+// ------------------------------------------------------------------ テーマ --
+
+@Composable
+private fun ThemeDetail(state: AppState) {
+    val context = LocalContext.current
+    val look = remember(state.revision, state.themeVersion) { Look.read(context) }
+
+    Text(
+        stringRes(R.string.app_theme_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
+    )
+
+    SectionLabel(stringRes(R.string.theme_mode_label))
+    SegmentGroup(
+        options = listOf(
+            SegmentOption(AppTheme.MODE_SYSTEM, stringRes(R.string.mode_system)),
+            SegmentOption(AppTheme.MODE_LIGHT, stringRes(R.string.mode_light)),
+            SegmentOption(AppTheme.MODE_DARK, stringRes(R.string.mode_dark))
+        ),
+        selected = look.themeMode,
+        onSelect = { state.setThemeMode(it) }
+    )
+
+    SectionLabel(stringRes(R.string.theme_color_label))
+    SegmentGroup(
+        options = listOf(
+            SegmentOption(AppTheme.COLOR_DYNAMIC, stringRes(R.string.color_dynamic), leading = { ThemeSwatch(AppTheme.COLOR_DYNAMIC) }),
+            SegmentOption(AppTheme.COLOR_RED, stringRes(R.string.color_red), leading = { ThemeSwatch(AppTheme.COLOR_RED) }),
+            SegmentOption(AppTheme.COLOR_BLUE, stringRes(R.string.color_blue), leading = { ThemeSwatch(AppTheme.COLOR_BLUE) }),
+            SegmentOption(AppTheme.COLOR_PURPLE, stringRes(R.string.color_purple), leading = { ThemeSwatch(AppTheme.COLOR_PURPLE) }),
+            SegmentOption(AppTheme.COLOR_GREEN, stringRes(R.string.color_green), leading = { ThemeSwatch(AppTheme.COLOR_GREEN) }),
+            SegmentOption(AppTheme.COLOR_MONO, stringRes(R.string.color_mono), leading = { ThemeSwatch(AppTheme.COLOR_MONO) }),
+            SegmentOption(AppTheme.COLOR_CUSTOM, stringRes(R.string.color_custom), leading = { ThemeSwatch(AppTheme.COLOR_CUSTOM) })
+        ),
+        selected = look.themeColor,
+        onSelect = { state.setThemeColor(it) }
+    )
+
+    if (look.themeColor == AppTheme.COLOR_CUSTOM) {
+        val rgb = look.rgb
+        var r by remember(rgb) { mutableIntStateOf(rgb.getOrElse(0) { 10 }) }
+        var g by remember(rgb) { mutableIntStateOf(rgb.getOrElse(1) { 124 }) }
+        var b by remember(rgb) { mutableIntStateOf(rgb.getOrElse(2) { 255 }) }
+
+        SectionLabel(stringRes(R.string.theme_custom_rgb))
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp)) {
+                RgbSlider(
+                    label = stringRes(R.string.rgb_r),
+                    value = r
+                ) {
+                    r = it
+                    state.setCustomRgb(r, g, b)
+                }
+                RgbSlider(
+                    label = stringRes(R.string.rgb_g),
+                    value = g
+                ) {
+                    g = it
+                    state.setCustomRgb(r, g, b)
+                }
+                RgbSlider(
+                    label = stringRes(R.string.rgb_b),
+                    value = b
+                ) {
+                    b = it
+                    state.setCustomRgb(r, g, b)
+                }
+
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(r, g, b))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        String.format("#%02X%02X%02X", r, g, b),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        stringRes(R.string.rgb_live_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RgbSlider(label: String, value: Int, onChange: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                value.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        androidx.compose.material3.Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange(it.toInt()) },
+            valueRange = 0f..255f,
+            steps = 254
+        )
+    }
+}
+
+@Composable
+private fun ThemeSwatch(kind: String) {
+    val scheme = MaterialTheme.colorScheme
+    val color = when (kind) {
+        AppTheme.COLOR_RED -> Color(0xFFFA2D48)
+        AppTheme.COLOR_BLUE -> Color(0xFF0A7CFF)
+        AppTheme.COLOR_PURPLE -> Color(0xFF7C4DFF)
+        AppTheme.COLOR_GREEN -> Color(0xFF12B76A)
+        AppTheme.COLOR_MONO -> Color(0xFF3F444B)
+        AppTheme.COLOR_CUSTOM -> scheme.primary
+        else -> scheme.primary
+    }
+    if (kind == AppTheme.COLOR_DYNAMIC) {
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Brush.sweepGradient(listOf(scheme.primary, scheme.tertiary, scheme.secondary, scheme.primary)))
+        )
+    } else {
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(color)
+                .border(1.dp, scheme.outlineVariant, CircleShape)
+        )
+    }
+}
+
+// ------------------------------------------------------------------ 準備 --
+
+@Composable
+private fun PrepareDetail(state: AppState) {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (state.granted) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.error
+                        )
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    stringRes(if (state.granted) R.string.status_granted else R.string.status_denied),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                stringRes(R.string.prepare_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = { state.openNotificationAccess() },
+                shape = CircleShape
+            ) {
+                Text(stringRes(R.string.btn_grant))
+            }
+        }
+    }
+}
+
+// -------------------------------------------------------------- 対応アプリ --
+
+/**
+ * v3.1.1: 対応アプリの並び順（表示名とパッケージ）。
+ * 機能追加が同じ並びになるよう、画面側はこのリストだけを見る。
+ */
+private val PLAYER_ROWS = listOf(
+    R.string.player_apple to NowPlaying.APPLE_MUSIC_PACKAGE,
+    R.string.player_spotify to NowPlaying.SPOTIFY_PACKAGE,
+    R.string.player_youtubemusic to NowPlaying.YOUTUBE_MUSIC_PACKAGE,
+    R.string.player_amazon to NowPlaying.AMAZON_MUSIC_PACKAGE,
+    R.string.player_line to NowPlaying.LINE_MUSIC_PACKAGE,
+    R.string.player_awa to NowPlaying.AWA_PACKAGE,
+    R.string.player_soundcloud to NowPlaying.SOUNDCLOUD_PACKAGE,
+    R.string.player_nintendo to NowPlaying.NINTENDO_MUSIC_PACKAGE,
+    R.string.player_bokacolle to NowPlaying.BOKACOLLE_PACKAGE
+)
+
+@Composable
+private fun PlayersDetail(state: AppState) {
+    val context = LocalContext.current
+    val look = remember(state.revision) { Look.read(context) }
+    Text(
+        stringRes(R.string.players_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 10.dp)
+    )
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            for ((labelRes, pkg) in PLAYER_ROWS) {
+                PlayerRow(
+                    label = stringRes(labelRes),
+                    checked = look.players.contains(pkg),
+                    onCheckedChange = { state.togglePlayer(pkg, it) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    SwitchRow(label = label, checked = checked, onCheckedChange = onCheckedChange)
+}
+
+// ------------------------------------------------------------------ 使い方 --
+
+@Composable
+private fun UsageDetail() {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Text(
+            stringRes(R.string.steps_body),
+            modifier = Modifier.fillMaxWidth().padding(20.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
+        )
+    }
+}
+
+// ------------------------------------------------------------------ その他 --
+
+/**
+ * v3.1.1: 親項目「その他」。リセット・プライバシーポリシー・更新履歴を子項目として
+ * ここにまとめた（本人の「新たに親項目を作ってリセットと共に子項目にして」）。
+ * カードは設定シートと同じ [SheetItem] を使い、押したときの動き（スケール・矢印の
+ * 回転・沈み）もそのまま揃えている。
+ */
+@Composable
+private fun MiscDetail(state: AppState) {
+    SheetItem(
+        iconRes = R.drawable.ic_history,
+        title = stringRes(R.string.updates_title),
+        subtitle = stringRes(R.string.updates_subtitle),
+        badge = SheetBadge.Updates
+    ) { state.open(Route.UPDATES) }
+
+    SheetItem(
+        iconRes = R.drawable.ic_shield,
+        title = stringRes(R.string.privacy_title),
+        subtitle = stringRes(R.string.privacy_subtitle),
+        badge = SheetBadge.Privacy
+    ) { state.open(Route.PRIVACY) }
+
+    SheetItem(
+        iconRes = R.drawable.ic_restart,
+        title = stringRes(R.string.reset_title),
+        subtitle = stringRes(R.string.reset_subtitle),
+        badge = SheetBadge.Reset
+    ) { state.open(Route.RESET) }
+}
+
+// -------------------------------------------------- プライバシーポリシー --
+
+/**
+ * v3.1.1: プライバシーポリシー。
+ *
+ * このアプリが実際に扱うもの（通知へのアクセス・メディアセッション・
+ * 端末内の設定と最後の曲）だけを書く。「使い方」と同じカードの形にして、
+ * 長文でも折り返し・行間が崩れないよう、画面自体のスクロールに任せる。
+ */
+@Composable
+private fun PrivacyDetail() {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            Text(
+                stringRes(R.string.privacy_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
+            )
+            Spacer(Modifier.height(18.dp))
+            Text(
+                stringRes(R.string.privacy_updated),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+// -------------------------------------------------------------- 更新履歴 --
+
+/** v3.1.1: 更新履歴（起動時のダイアログと同じ内容を、いつでも見返せる）。 */
+@Composable
+private fun UpdatesDetail() {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            Text(
+                "v" + BuildConfig.VERSION_NAME,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                stringRes(R.string.update_31_changes),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------- リセット --
+
+@Composable
+private fun ResetDetail(state: AppState) {
+    var confirming by remember { mutableStateOf(false) }
+    Text(
+        stringRes(R.string.reset_hint),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 16.dp)
+    )
+    Button(
+        onClick = { confirming = true },
+        shape = CircleShape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer
+        )
+    ) {
+        Text(stringRes(R.string.reset_do))
+    }
+
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(stringRes(R.string.reset_title)) },
+            text = { Text(stringRes(R.string.reset_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = false
+                    state.reset()
+                    state.back()
+                }) {
+                    Text(stringRes(R.string.reset_do), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirming = false }) {
+                    Text(stringRes(R.string.reset_cancel))
+                }
+            }
+        )
+    }
+}
