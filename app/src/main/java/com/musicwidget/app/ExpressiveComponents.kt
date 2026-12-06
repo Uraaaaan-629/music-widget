@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -730,6 +731,73 @@ fun StatusPill(granted: Boolean, onClick: () -> Unit, modifier: Modifier = Modif
         Text(
             stringRes(if (granted) R.string.status_short_granted else R.string.status_short_denied),
             style = MaterialTheme.typography.labelMedium,
+            color = ink
+        )
+    }
+}
+
+/**
+ * v3.1.2: 右上のチップ（通知アクセスが許可済みのとき）。
+ *
+ *  - ふつうは **バージョン**（`v3.1.2`）を出し、押すと現在のバージョンと
+ *    「もう一度確認」のダイアログへ。
+ *  - 新しい版が見つかっているときは **「更新があります」** に切り替え、
+ *    目立つ配色（primaryContainer）と縁取り・ドットで気づけるようにする。
+ *  - 押し心地・沈み込みは [StatusPill] と同じ。
+ */
+@Composable
+fun VersionPill(
+    versionName: String,
+    hasUpdate: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val bg by animateColorAsState(
+        targetValue = if (hasUpdate) colors.primaryContainer else colors.secondaryContainer,
+        label = "versionPillBg"
+    )
+    val ink by animateColorAsState(
+        targetValue = if (hasUpdate) colors.onPrimaryContainer else colors.onSecondaryContainer,
+        label = "versionPillInk"
+    )
+    val dot by animateColorAsState(
+        targetValue = if (hasUpdate) colors.primary else colors.outline,
+        label = "versionPillDot"
+    )
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = ExpressiveMotion.pressSpec(),
+        label = "versionPillScale"
+    )
+    Row(
+        modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(bg)
+            .then(
+                if (hasUpdate) {
+                    Modifier.border(1.dp, colors.primary.copy(alpha = 0.45f), CircleShape)
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            if (hasUpdate) stringRes(R.string.status_update_available)
+            else stringRes(R.string.status_version, versionName),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (hasUpdate) FontWeight.SemiBold else FontWeight.Medium,
             color = ink
         )
     }

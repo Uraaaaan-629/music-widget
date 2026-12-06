@@ -1,5 +1,8 @@
 package com.musicwidget.app
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
@@ -12,6 +15,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,12 +30,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +75,12 @@ fun MainScreen(state: AppState) {
     val expanded = state.expandedCards
     val toggle: (String) -> Unit = { state.toggleCard(it) }
 
+    // v3.1.2: 右上のチップから開くダイアログ。
+    //  - 新しい版あり → 更新のお知らせ（GitHub を開く）
+    //  - 最新版 / 取得失敗 → いまのバージョンと「もう一度確認」
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var showVersionDialog by remember { mutableStateOf(false) }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -77,7 +90,12 @@ fun MainScreen(state: AppState) {
             // 広げ、最後の行がバーの上に余裕で収まるようにした。
             .padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 196.dp)
     ) {
-        Header(state)
+        Header(
+            state = state,
+            onVersionClick = {
+                if (state.update != null) showUpdateDialog = true else showVersionDialog = true
+            }
+        )
         PreviewSection(state, look)
         SizeRow(state)
         TitleCard(state, look, expanded = "text" in expanded) { toggle("text") }
@@ -146,12 +164,142 @@ fun MainScreen(state: AppState) {
             modifier = Modifier.padding(start = 6.dp, top = 8.dp)
         )
     }
+
+    val available = state.update
+    if (showUpdateDialog && available != null) {
+        UpdateAvailableDialog(
+            update = available,
+            currentVersion = BuildConfig.VERSION_NAME,
+            onDismiss = { showUpdateDialog = false }
+        )
+    }
+    if (showVersionDialog) {
+        VersionInfoDialog(
+            state = state,
+            onOpenUpdate = {
+                showVersionDialog = false
+                showUpdateDialog = true
+            },
+            onDismiss = { showVersionDialog = false }
+        )
+    }
+}
+
+// ------------------------------------------------------------ 更新ダイアログ --
+
+/** v3.1.2: 「新しいバージョン vX が利用可能です」＋リリースノートの概要。 */
+@Composable
+private fun UpdateAvailableDialog(
+    update: UpdateInfo,
+    currentVersion: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val summary = remember(update.body) { UpdateChecker.summary(update.body) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                stringRes(R.string.update_available_title, update.versionName),
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    stringRes(R.string.update_available_current, currentVersion),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (summary.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                // リリースページはブラウザで開く（アプリ内では何もダウンロードしない）。
+                val opened = runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.htmlUrl)))
+                }.isSuccess
+                if (!opened) {
+                    Toast.makeText(context, R.string.update_open_failed, Toast.LENGTH_SHORT).show()
+                }
+                onDismiss()
+            }) {
+                Text(stringRes(R.string.update_open_github))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringRes(R.string.update_close))
+            }
+        }
+    )
+}
+
+/** v3.1.2: 最新版のとき・確認できなかったときに出す、いまのバージョンのダイアログ。 */
+@Composable
+private fun VersionInfoDialog(
+    state: AppState,
+    onOpenUpdate: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val update = state.update
+    // 確認中に結果が出たら「更新があります」に切り替わる（そのまま押せる）。
+    if (update != null) {
+        LaunchedEffect(Unit) { onOpenUpdate() }
+        return
+    }
+    val checking = state.updateChecking
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                stringRes(R.string.status_version, BuildConfig.VERSION_NAME),
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Text(
+                when {
+                    checking -> stringRes(R.string.update_checking)
+                    state.updateCheckFailed -> stringRes(R.string.update_check_failed)
+                    else -> stringRes(R.string.update_latest)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { state.checkForUpdates() },
+                enabled = !checking
+            ) {
+                Text(stringRes(R.string.update_check_again))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringRes(R.string.update_close))
+            }
+        }
+    )
 }
 
 // ------------------------------------------------------------------- 見出し --
 
 @Composable
-private fun Header(state: AppState) {
+private fun Header(
+    state: AppState,
+    onVersionClick: () -> Unit
+) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -169,7 +317,17 @@ private fun Header(state: AppState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        StatusPill(granted = state.granted, onClick = { state.open(Route.PREPARE) })
+        // v3.1.2: 未許可なら従来どおり「未許可」（押すと許可画面へ）。
+        // 許可済みなら、その場所をバージョン（または「更新があります」）にする。
+        if (state.granted) {
+            VersionPill(
+                versionName = BuildConfig.VERSION_NAME,
+                hasUpdate = state.update != null,
+                onClick = onVersionClick
+            )
+        } else {
+            StatusPill(granted = false, onClick = { state.open(Route.PREPARE) })
+        }
     }
 }
 

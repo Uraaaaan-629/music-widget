@@ -59,6 +59,48 @@ class AppState(val activity: MainActivity) {
     var themeVersion by mutableIntStateOf(0)
         private set
 
+    // ------------------------------------------------------- 最新版チェック --
+
+    /** v3.1.2: 見つかった新しい版（無ければ null）。 */
+    var update by mutableStateOf<UpdateInfo?>(null)
+        private set
+
+    /** 直近の確認が「通信できなかった」で終わったか（新しい版が無いこととは別）。 */
+    var updateCheckFailed by mutableStateOf(false)
+        private set
+
+    /** 確認中（チップやダイアログの文言用）。 */
+    var updateChecking by mutableStateOf(false)
+        private set
+
+    /** 起動時の自動確認は1プロセス1回だけ。 */
+    private var updateCheckStarted = false
+
+    private val updateCheckHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * v3.1.2: 最新版を裏のスレッドで調べる。
+     *
+     * 通信は [UpdateChecker] の中だけ（起動時に1回＋チップから手動）。
+     * 失敗しても画面は止めず、[updateCheckFailed] に残して文言だけ変える。
+     */
+    fun checkForUpdates() {
+        if (updateChecking) return
+        updateChecking = true
+        Thread({
+            val result = try {
+                UpdateChecker.check(BuildConfig.VERSION_NAME)
+            } catch (t: Throwable) {
+                UpdateCheckResult.FAILED
+            }
+            updateCheckHandler.post {
+                update = result.info
+                updateCheckFailed = result.failed
+                updateChecking = false
+            }
+        }, "update-check").apply { isDaemon = true }.start()
+    }
+
     /**
      * v2.1-beta3.0.3: メイン画面のスクロール位置と開いているカード。
      *
@@ -101,6 +143,11 @@ class AppState(val activity: MainActivity) {
         NowPlaying.restoreLast(activity)
         revision++
         if (granted) scheduleWidgetUpdate()
+        // v3.1.2: 起動したときに一度だけ最新版を見に行く（結果は右上のチップに出る）。
+        if (!updateCheckStarted) {
+            updateCheckStarted = true
+            checkForUpdates()
+        }
     }
 
     /** prefs を変えたあと: 画面を読み直し、置いてあるウィジェットも塗り直す。 */

@@ -1,10 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- v2.1-beta2: アプリ内アップデートを廃止したので、INTERNET と
-         REQUEST_INSTALL_PACKAGES（＝Play プロテクトに警告される原因）は
-         どちらも持ちません。曲情報は MediaSession（通知へのアクセス）から
-         読むだけで、ネットワークも使わない。 -->
+    <!-- v2.1-beta2: アプリ内アップデートを廃止したので、REQUEST_INSTALL_PACKAGES
+         （＝Play プロテクトに警告される原因）は持ちません。
+         v3.1.2: 最新版チェックのためだけに INTERNET を使います。
+         曲情報は MediaSession（通知へのアクセス）から読むだけで、
+         曲名・設定などを外部へ送ることはありません（GET は GitHub の
+         リリース情報を読むだけ）。
+         アプリ内インストールはしないので REQUEST_INSTALL_PACKAGES は
+         追加しません。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Android 11+ package visibility: needed for getLaunchIntentForPackage()
          to resolve each supported player. -->

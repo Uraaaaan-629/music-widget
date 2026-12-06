@@ -686,7 +686,7 @@ private fun UpdatesDetail() {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                stringRes(R.string.update_31_changes),
+                stringRes(R.string.update_312_changes),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 lineHeight = MaterialTheme.typography.bodyMedium.lineHeight

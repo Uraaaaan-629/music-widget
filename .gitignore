@@ -15,3 +15,10 @@ local.properties
 # JVM のクラッシュログ（ビルド環境のメモリ不足で出たもの）
 hs_err_pid*.log
 replay_pid*.log
+
+# 署名鍵は絶対に入れない（漏れると、以後の版を他人が署名できてしまう）
+*.jks
+*.keystore
+*.b64
+/keys/
+/signing/
