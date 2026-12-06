@@ -299,6 +299,8 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             append('|').append(WidgetPrefs.m3ManualColor(context))
             append('|').append(metrics.artDp).append(metrics.controlsDp).append(metrics.playDp)
             append('|').append(metrics.paddingDp).append(metrics.titleSp)
+            // v3.1.3: 更新の有無が変わったらプレビューも作り直す（ドットの出し入れ）。
+            append('|').append(UpdateState.hasUpdate(context))
         }
         if (signature == lastSignature && childCount > 0) {
             applyScale()
@@ -719,22 +721,30 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
 
         bindProgressBitmap(view, i, i.progress, layers.ink, layers.palette)
         view.findViewById<View>(R.id.widget_root)?.isClickable = false
+        // v3.1.3: 更新ありのドット（本番と同じ判定。プレビューでは押せない）。
+        view.findViewById<View>(R.id.widget_update_dot)?.visibility =
+            if (UpdateState.hasUpdate(context)) View.VISIBLE else View.GONE
     }
 
     /** キャンバス描画のスタイルでも、当たり判定の位置を本番と同じにする。 */
     private fun applyCanvasHits(view: View, i: Inputs) {
         val canvasInputs = i.canvas ?: return
         val hits = M3Canvas.hits(canvasInputs)
-        val wrappers = intArrayOf(
-            R.id.widget_hit_wrap_prev, R.id.widget_hit_wrap_play, R.id.widget_hit_wrap_next
+        val wrappers = mapOf(
+            M3Canvas.ACTION_PREV to R.id.widget_hit_wrap_prev,
+            M3Canvas.ACTION_TOGGLE to R.id.widget_hit_wrap_play,
+            M3Canvas.ACTION_NEXT to R.id.widget_hit_wrap_next,
+            M3Canvas.ACTION_UPDATE to R.id.widget_hit_wrap_update
         )
-        hits.forEachIndexed { index, hit ->
-            val wrapper = view.findViewById<View>(wrappers[index]) ?: return@forEachIndexed
+        for (hit in hits) {
+            val id = wrappers[hit.action] ?: continue
+            val wrapper = view.findViewById<View>(id) ?: continue
             wrapper.setPadding(
                 dp(hit.left), dp(hit.top),
                 (i.designW - dp(hit.right)).coerceAtLeast(0),
                 (i.designH - dp(hit.bottom)).coerceAtLeast(0)
             )
+            if (hit.action == M3Canvas.ACTION_UPDATE) wrapper.visibility = View.VISIBLE
         }
     }
 

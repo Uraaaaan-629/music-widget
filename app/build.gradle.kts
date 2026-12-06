@@ -104,8 +104,18 @@ android {
         //  - GitHub Releases の latest を起動時に一度だけ裏で読み（4秒タイムアウト）、
         //    新しい版のときだけ右上のチップを「更新があります」に変える。
         //  - 通信は最新版の確認のみ（INTERNET はこのためだけ）。
-        versionCode = 37
-        versionName = "3.1.2"
+        // v3.1.3: ウィジェットの「更新あり」ドット＆公開 URL の更新。
+        //  - ウィジェット右上に赤いドット（案D・直径22dp・白フチ）を出す。
+        //    One UI の 1×X / 2×2 などは ImageView、M3 の円形 1 / 円形 2 /
+        //    レコードは M3Canvas が円・盤の右上に描く。タップでアプリの
+        //    更新確認ダイアログを開く。
+        //  - 曲の切り替わり・ウィジェットの更新のついでに、前回から 8時間
+        //    以上経っていれば裏で最新版を見に行く（UpdateState）。
+        //  - 設定の「対応アプリ」を「オンが上＋アルファベット → 五十音順」へ。
+        //  - GitHub のユーザー名変更（Uraaaaan-629 → Uraaaaan）に合わせて
+        //    UpdateChecker / README の URL を更新。
+        versionCode = 38
+        versionName = "3.1.3"
     }
 
     signingConfigs {

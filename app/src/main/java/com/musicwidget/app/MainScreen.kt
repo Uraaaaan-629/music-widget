@@ -81,6 +81,16 @@ fun MainScreen(state: AppState) {
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showVersionDialog by remember { mutableStateOf(false) }
 
+    // v3.1.3: ウィジェットの「更新あり」ドットから開かれたときは、そのまま
+    // 更新の確認ダイアログを出す（結果がまだなら「確認しています…」から
+    // 自動で内容に切り替わる）。合図は一度読んだら消す。
+    LaunchedEffect(state.openUpdateOnLaunch) {
+        if (state.openUpdateOnLaunch) {
+            if (state.update != null) showUpdateDialog = true else showVersionDialog = true
+            state.consumeUpdateDialogRequest()
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()

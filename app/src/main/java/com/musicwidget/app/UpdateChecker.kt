@@ -50,7 +50,12 @@ data class UpdateCheckResult(val info: UpdateInfo?, val failed: Boolean) {
  */
 object UpdateChecker {
 
-    const val REPO = "Uraaaaan-629/music-widget"
+    /**
+     * v3.1.3: GitHub のユーザー名が変わった（旧: `-629` 付きの名前）ので、
+     * 問い合わせ先も新しいオーナー名 `Uraaaaan` に合わせる（旧URLは
+     * リダイレクトされるが、リダイレクトに頼らず直接の宛先にしておく）。
+     */
+    const val REPO = "Uraaaaan/music-widget"
     const val API_URL = "https://api.github.com/repos/$REPO/releases/latest"
     const val USER_AGENT = "MusicWidget-Android"
 

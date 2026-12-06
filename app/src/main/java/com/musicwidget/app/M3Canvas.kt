@@ -57,6 +57,25 @@ object M3Canvas {
     const val ACTION_TOGGLE = 1
     const val ACTION_NEXT = 2
 
+    /** v3.1.3: 右上の「更新あり」ドット（タップで更新の確認ダイアログ）。 */
+    const val ACTION_UPDATE = 3
+
+    /** v3.1.3: 更新ありドットの直径（dp）。本人が選んだ案D（約22dp）。 */
+    internal const val UPDATE_DOT_DP = 22f
+
+    /** ドットの白フチ（dp）。 */
+    internal const val UPDATE_DOT_RING_DP = 2f
+
+    /** ドットの色（赤）とフチ（白）。drawable/widget_update_dot.xml と同じ。 */
+    internal const val UPDATE_DOT_COLOR = 0xFFFF3B30.toInt()
+    internal const val UPDATE_DOT_RING = 0xFFFFFFFF.toInt()
+
+    /**
+     * ドットのタップ範囲の一辺（dp）。
+     * 22dp の丸は指では小さいので、まわりを透明な当たり判定で広げる。
+     */
+    internal const val UPDATE_HIT_DP = 40f
+
     /** 描画に使う入力（プレビューと本番で同じものを作る）。 */
     class Inputs(
         val design: String,
@@ -74,7 +93,12 @@ object M3Canvas {
         val artist: String,
         val showArtist: Boolean,
         val playing: Boolean,
-        val saturation: Float
+        val saturation: Float,
+        /**
+         * v3.1.3: 新しい版があるか（ウィジェット右上の赤いドット）。
+         * 本番は [UpdateState.hasUpdate]、プレビューも同じ値を見る。
+         */
+        val updateAvailable: Boolean = false
     ) {
         val isOneRow: Boolean get() = !twoRows || widthDp / heightDp > 2.4f
     }
@@ -217,18 +241,82 @@ object M3Canvas {
             }
         }
         canvas.restore()
+        // v3.1.3: 更新ありのドットは、円・盤の右上に載せる（clip の内側）。
+        if (i.updateAvailable) drawUpdateDot(canvas, i, scale)
         return output
     }
 
-    /** ⏮ ▶ ⏭ の当たり判定（dp）。 */
+    /** ⏮ ▶ ⏭（＋更新ありドット）の当たり判定（dp）。 */
     fun hits(i: Inputs): List<Hit> {
         val g = geometry(i)
         fun hit(action: Int, r: RectF) = Hit(action, r.left, r.top, r.right, r.bottom)
-        return listOf(
+        val controls = listOf(
             hit(ACTION_PREV, g.prev),
             hit(ACTION_TOGGLE, g.play),
             hit(ACTION_NEXT, g.next)
         )
+        val dot = updateDotRect(i) ?: return controls
+        return controls + hit(ACTION_UPDATE, dot)
+    }
+
+    /**
+     * v3.1.3: 更新ありドットの中心（dp）。canvas で描くスタイル
+     * （円形 1 / 円形 2 / レコードの 2×2）だけが持つ。
+     *
+     * 円は 45°（右上）の縁から少し内側、レコードは盤の右上の縁。
+     * 22dp の四角の角まで円の内側に収まる距離まで下げるので、clip で
+     * 欠けない。
+     */
+    private fun updateDotCenter(i: Inputs): Pair<Float, Float>? {
+        if (i.isOneRow) return null
+        val w = i.widthDp
+        val h = i.heightDp
+        // 四角の角（半径の√2倍）まで内側に入れる距離。
+        val corner = UPDATE_DOT_DP / 2f * 1.4143f
+        return when (M3Design.normalize(i.design)) {
+            M3Design.CIRCLE, M3Design.CIRCLE_ART -> {
+                val r = min(w, h) / 2f
+                val d = (r - corner - 2f).coerceAtLeast(UPDATE_DOT_DP)
+                (w / 2f + d * 0.7071f) to (h / 2f - d * 0.7071f)
+            }
+            M3Design.VINYL -> {
+                // vinylGeometry と同じ盤の中心（w*0.50, h*0.445）と半径（min*0.45）。
+                // レコードは右上（45°）にトーンアームの軸と針があるので、
+                // ドットはアームを避けて盤の右の縁（水平から15°上）に置く。
+                val discR = min(w, h) * 0.45f
+                val d = (discR - corner - 2f).coerceAtLeast(UPDATE_DOT_DP)
+                (w * 0.50f + d * 0.966f) to (h * 0.445f - d * 0.259f)
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * v3.1.3: ドットのタップ範囲（dp）。22dp の丸は指では小さいので、
+     * まわりを [UPDATE_HIT_DP] の四角まで広げる（セルからははみ出さない）。
+     */
+    internal fun updateDotRect(i: Inputs): RectF? {
+        val center = updateDotCenter(i) ?: return null
+        val half = maxOf(UPDATE_DOT_DP, UPDATE_HIT_DP) / 2f
+        return RectF(
+            (center.first - half).coerceAtLeast(0f),
+            (center.second - half).coerceAtLeast(0f),
+            (center.first + half).coerceAtMost(i.widthDp),
+            (center.second + half).coerceAtMost(i.heightDp)
+        )
+    }
+
+    /** 白い円の上に赤い円を重ねる（フチを2dp見せる。drawable と同じ作り）。 */
+    private fun drawUpdateDot(canvas: Canvas, i: Inputs, scale: Float) {
+        val center = updateDotCenter(i) ?: return
+        val cx = center.first * scale
+        val cy = center.second * scale
+        val r = UPDATE_DOT_DP / 2f * scale
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = UPDATE_DOT_RING
+        canvas.drawCircle(cx, cy, r, paint)
+        paint.color = UPDATE_DOT_COLOR
+        canvas.drawCircle(cx, cy, (r - UPDATE_DOT_RING_DP * scale).coerceAtLeast(1f), paint)
     }
 
     /**
@@ -282,7 +370,8 @@ object M3Canvas {
             "artist" to (g.artist ?: RectF()),
             "play" to g.play,
             "prev" to g.prev,
-            "next" to g.next
+            "next" to g.next,
+            "update_dot" to (updateDotRect(i) ?: RectF())
         )
     }
 
@@ -331,6 +420,7 @@ object M3Canvas {
         append('|').append(System.identityHashCode(i.art))
         append('|').append(i.title).append('|').append(i.artist).append(i.showArtist)
         append('|').append(i.playing).append('|').append(i.saturation).append('|').append(scale)
+        append('|').append(i.updateAvailable)
     }
 
     /**

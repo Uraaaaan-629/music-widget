@@ -83,7 +83,7 @@ fun UpdateNoticeDialog() {
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    stringRes(R.string.update_312_changes),
+                    stringRes(R.string.update_313_changes),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )

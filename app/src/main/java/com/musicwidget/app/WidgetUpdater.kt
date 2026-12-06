@@ -162,6 +162,9 @@ object WidgetUpdater {
     private const val RC_NEXT = 13
     private const val RC_OPEN = 14
 
+    /** v3.1.3: 更新ありドット（アプリの更新確認ダイアログを開く）。 */
+    private const val RC_UPDATE = 15
+
     /** The white ink the widget uses on dark surfaces. */
     private const val INK_WHITE = 0xFFFFFFFF.toInt()
 
@@ -895,6 +898,14 @@ object WidgetUpdater {
     /** Pushes the current state to every placed widget of BOTH designs. */
     fun updateAll(context: Context) {
         val app = context.applicationContext
+        // v3.1.3: 更新の有無を、前回から6〜12時間経っていれば裏のスレッドで見に行く
+        // （アプリを開かない人でもウィジェットのドットで気づけるように）。
+        // ここは待たない（ディスクにある前回の結果で先に描く）。
+        try {
+            UpdateState.maybeCheckAsync(app)
+        } catch (t: Throwable) {
+            // 確認の失敗でウィジェットの更新を止めない。
+        }
         val manager = AppWidgetManager.getInstance(app) ?: return
         updateProvider(app, manager, MusicWidgetProvider::class.java, Style.ONE_UI)
         updateProvider(app, manager, MaterialMusicWidgetProvider::class.java, Style.M3)
@@ -985,6 +996,8 @@ object WidgetUpdater {
     ) {
         val m3 = style == Style.M3
         val art = NowPlaying.albumArt
+        // v3.1.3: 右上の「更新あり」ドットを出すか（保存値と今の版を比べる）。
+        val hasUpdate = UpdateState.hasUpdate(context)
         val colorMode = WidgetPrefs.m3Color(context)
         val artShape = if (m3) WidgetPrefs.m3ArtShape(context) else M3Style.ART_CIRCLE
         val palette = if (m3) M3Style.palette(context, colorMode, art) else null
@@ -1318,6 +1331,10 @@ object WidgetUpdater {
             views.setOnClickPendingIntent(R.id.widget_root, open)
         }
 
+        // v3.1.3: 右上の「更新あり」ドット（案D・直径22dp）。
+        // 更新があるときだけ出し、タップでアプリの更新確認ダイアログを開く。
+        bindUpdateDot(context, views, hasUpdate)
+
         // v2.1-beta5: 曲の進み具合の極細バー（設定で ON/OFF）。
         bindProgress(
             context, views, m3, variant,
@@ -1359,7 +1376,9 @@ object WidgetUpdater {
             artist = artist,
             showArtist = showArtist,
             playing = NowPlaying.isPlaying,
-            saturation = WidgetPrefs.saturationFactor(WidgetPrefs.bgSaturationPercent(context))
+            saturation = WidgetPrefs.saturationFactor(WidgetPrefs.bgSaturationPercent(context)),
+            // v3.1.3: ウィジェットとプレビューの両方で同じ判定を見る。
+            updateAvailable = UpdateState.hasUpdate(context)
         )
     }
 
@@ -1409,23 +1428,45 @@ object WidgetUpdater {
         val wPx = (variant.widthDp * density).toInt()
         val hPx = (variant.heightDp * density).toInt()
         val hits = M3Canvas.hits(inputs)
-        val wrappers = intArrayOf(
-            R.id.widget_hit_wrap_prev, R.id.widget_hit_wrap_play, R.id.widget_hit_wrap_next
-        )
-        val children = intArrayOf(R.id.widget_prev, R.id.widget_play, R.id.widget_next)
-        val actions = arrayOf(ACTION_PREVIOUS, ACTION_TOGGLE, ACTION_NEXT)
-        val requestCodes = intArrayOf(RC_PREVIOUS, RC_TOGGLE, RC_NEXT)
-        hits.forEachIndexed { index, hit ->
+        hits.forEach { hit ->
+            // v3.1.3: 4つ目は「更新あり」ドット（絵は M3Canvas が描いている）。
+            val wrapper: Int
+            val child: Int
+            val intent: PendingIntent?
+            when (hit.action) {
+                M3Canvas.ACTION_PREV -> {
+                    wrapper = R.id.widget_hit_wrap_prev
+                    child = R.id.widget_prev
+                    intent = actionIntent(context, ACTION_PREVIOUS, RC_PREVIOUS)
+                }
+                M3Canvas.ACTION_TOGGLE -> {
+                    wrapper = R.id.widget_hit_wrap_play
+                    child = R.id.widget_play
+                    intent = actionIntent(context, ACTION_TOGGLE, RC_TOGGLE)
+                }
+                M3Canvas.ACTION_NEXT -> {
+                    wrapper = R.id.widget_hit_wrap_next
+                    child = R.id.widget_next
+                    intent = actionIntent(context, ACTION_NEXT, RC_NEXT)
+                }
+                else -> {
+                    wrapper = R.id.widget_hit_wrap_update
+                    child = R.id.widget_update_hit
+                    intent = updateCheckIntent(context)
+                }
+            }
             val left = (hit.left * density).toInt().coerceAtLeast(0)
             val top = (hit.top * density).toInt().coerceAtLeast(0)
             val right = (wPx - hit.right * density).toInt().coerceAtLeast(0)
             val bottom = (hPx - hit.bottom * density).toInt().coerceAtLeast(0)
-            views.setViewPadding(wrappers[index], left, top, right, bottom)
-            views.setOnClickPendingIntent(
-                children[index],
-                actionIntent(context, actions[index], requestCodes[index])
-            )
+            views.setViewPadding(wrapper, left, top, right, bottom)
+            intent?.let { views.setOnClickPendingIntent(child, it) }
         }
+        // 更新が無いときは、ドットの当たり判定も出さない（layout の既定は GONE）。
+        views.setViewVisibility(
+            R.id.widget_hit_wrap_update,
+            if (inputs.updateAvailable) View.VISIBLE else View.GONE
+        )
 
         openIntent(context)?.let { open ->
             views.setOnClickPendingIntent(R.id.widget_canvas, open)
@@ -1672,6 +1713,35 @@ object WidgetUpdater {
     }
 
     /**
+     * v3.1.3: 「更新あり」ドットをタップしたときに開く、アプリの更新確認ダイアログ。
+     *
+     * リリースページを直接ブラウザで開いてもよいが、アプリ側のダイアログなら
+     * 新しい版の内容（リリースノート）と「GitHub を開く」がその場で読める。
+     * アプリは起動時に自分で最新版を見に行くので、開いた数秒後には内容が揃う。
+     */
+    private fun updateCheckIntent(context: Context): PendingIntent? {
+        val intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(MainActivity.EXTRA_OPEN_UPDATE, true)
+        return activityIntent(context, intent, RC_UPDATE)
+    }
+
+    /**
+     * v3.1.3: 右上の「更新あり」ドット（案D・直径22dp）。
+     * 更新が無いときは GONE（タップも受け取らない）。
+     */
+    private fun bindUpdateDot(context: Context, views: RemoteViews, visible: Boolean) {
+        views.setViewVisibility(
+            R.id.widget_update_dot,
+            if (visible) View.VISIBLE else View.GONE
+        )
+        if (!visible) return
+        updateCheckIntent(context)?.let {
+            views.setOnClickPendingIntent(R.id.widget_update_dot, it)
+        }
+    }
+
+    /**
      * Tapping the artwork / title / empty area opens the app that is actually
      * playing (Apple Music, Spotify, Amazon Music or LINE MUSIC).
      */
@@ -1696,11 +1766,15 @@ object WidgetUpdater {
         return activityIntent(context, market)
     }
 
-    private fun activityIntent(context: Context, intent: Intent): PendingIntent? {
+    private fun activityIntent(
+        context: Context,
+        intent: Intent,
+        requestCode: Int = RC_OPEN
+    ): PendingIntent? {
         return try {
             PendingIntent.getActivity(
                 context,
-                RC_OPEN,
+                requestCode,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )

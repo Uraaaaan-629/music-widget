@@ -163,7 +163,9 @@ class WidgetBeta9Test {
     @Test
     fun theTwoByTwoUsesIdeaThreeWithAVerticalButtonColumn() {
         // 上段（ジャケ写 + ボタン列）と、下段（曲名）に分かれている。
-        assertEquals("@+id/widget_top", parentId("widget_m3_2x2.xml", "widget_art"))
+        // v3.1.3: ジャケ写は更新ドットを重ねるための枠（widget_art_box）に入れた。
+        assertEquals("@+id/widget_art_box", parentId("widget_m3_2x2.xml", "widget_art"))
+        assertEquals("@+id/widget_top", parentId("widget_m3_2x2.xml", "widget_art_box"))
         assertEquals("@+id/widget_top", parentId("widget_m3_2x2.xml", "widget_controls"))
         assertEquals("@+id/widget_root", parentId("widget_m3_2x2.xml", "widget_title_row"))
         // v3.1-beta10: アーティスト名は曲名の右横（同じ title_row の中）。

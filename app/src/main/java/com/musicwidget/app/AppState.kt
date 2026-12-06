@@ -73,6 +73,17 @@ class AppState(val activity: MainActivity) {
     var updateChecking by mutableStateOf(false)
         private set
 
+    /**
+     * v3.1.3: ウィジェットの「更新あり」ドットから開かれたときの合図。
+     * メイン画面が一度読んだら [consumeUpdateDialogRequest] で false に戻す。
+     */
+    var openUpdateOnLaunch by mutableStateOf(false)
+        private set
+
+    fun consumeUpdateDialogRequest() {
+        openUpdateOnLaunch = false
+    }
+
     /** 起動時の自動確認は1プロセス1回だけ。 */
     private var updateCheckStarted = false
 
@@ -81,7 +92,8 @@ class AppState(val activity: MainActivity) {
     /**
      * v3.1.2: 最新版を裏のスレッドで調べる。
      *
-     * 通信は [UpdateChecker] の中だけ（起動時に1回＋チップから手動）。
+     * v3.1.3: 結果は [UpdateState] に保存するので、ウィジェットのドットと
+     * 画面のチップが同じ保存値を見る（どちらから確認しても揃う）。
      * 失敗しても画面は止めず、[updateCheckFailed] に残して文言だけ変える。
      */
     fun checkForUpdates() {
@@ -89,14 +101,16 @@ class AppState(val activity: MainActivity) {
         updateChecking = true
         Thread({
             val result = try {
-                UpdateChecker.check(BuildConfig.VERSION_NAME)
+                UpdateState.checkNow(activity, BuildConfig.VERSION_NAME)
             } catch (t: Throwable) {
                 UpdateCheckResult.FAILED
             }
             updateCheckHandler.post {
-                update = result.info
+                update = result.info ?: UpdateState.pending(activity)
                 updateCheckFailed = result.failed
                 updateChecking = false
+                // ドットの有無（＝ウィジェットの絵）が変わったかもしれない。
+                scheduleWidgetUpdate()
             }
         }, "update-check").apply { isDaemon = true }.start()
     }
@@ -141,6 +155,13 @@ class AppState(val activity: MainActivity) {
         // v2.1-beta3.0.4: 鳴っていないときは、最後に聴いた曲をプレビューにも出す
         // （ウィジェットとプレビューが食い違わないように）。
         NowPlaying.restoreLast(activity)
+        // v3.1.3: ウィジェットの「更新あり」ドットから開かれたら、保存してある
+        // 最新版を先に出す（その場でダイアログに内容が出る）。合図は一度だけ。
+        if (activity.intent?.getBooleanExtra(MainActivity.EXTRA_OPEN_UPDATE, false) == true) {
+            activity.intent.removeExtra(MainActivity.EXTRA_OPEN_UPDATE)
+            openUpdateOnLaunch = true
+            if (update == null) update = UpdateState.pending(activity)
+        }
         revision++
         if (granted) scheduleWidgetUpdate()
         // v3.1.2: 起動したときに一度だけ最新版を見に行く（結果は右上のチップに出る）。

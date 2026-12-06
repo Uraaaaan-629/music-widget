@@ -1,5 +1,6 @@
 package com.musicwidget.app
 
+import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -45,10 +46,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // v3.1.3: ウィジェットの「更新あり」ドットから開かれたとき。
+        // refresh() が EXTRA_OPEN_UPDATE を読んで、更新確認ダイアログを出す。
+        setIntent(intent)
+        runCatching { appState?.refresh() }
+            .onFailure { Log.w("MainActivity", "refresh failed", it) }
+    }
+
     override fun onResume() {
         super.onResume()
         // 通知へのアクセスの許可から戻ってきたとき、いまの曲に追いつく。
         runCatching { appState?.refresh() }
             .onFailure { Log.w("MainActivity", "refresh failed", it) }
+    }
+
+    companion object {
+        /**
+         * v3.1.3: 「開いたら更新確認ダイアログを出す」という合図。
+         * ウィジェットの更新ありドットの PendingIntent がこれを付けて起動する。
+         */
+        const val EXTRA_OPEN_UPDATE = "com.musicwidget.app.extra.OPEN_UPDATE"
     }
 }

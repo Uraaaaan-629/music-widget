@@ -223,9 +223,11 @@ class WidgetV311Test {
         assertTrue(policy.contains("メディアセッション"))
         assertTrue(policy.contains("設定"))
         assertTrue(policy.contains("最後に再生した曲"))
-        // 送信しないこと・権限が無いこと。
+        // 送信しないこと。
         assertTrue(policy.contains("外部へ送信"))
-        assertTrue(policy.contains("インターネットへの接続権限"))
+        // v3.1.2 で最新版チェックのために INTERNET を持つので、その旨が
+        // ポリシーに書いてある（v3.1.1 までの「権限が無い」から変わった）。
+        assertTrue(policy.contains("GitHub のリリース情報"))
         // アンインストールで消えること。
         assertTrue(policy.contains("アンインストール"))
         // 断定的に嘘をつかない（保存しているものは保存していると書く）。
@@ -233,12 +235,14 @@ class WidgetV311Test {
     }
 
     @Test
-    fun theAppHasNoInternetPermission() {
-        // 「外部送信なし」の根拠。権限そのものが無いことを固定する。
+    fun theInternetPermissionIsOnlyForTheUpdateCheck() {
+        // v3.1.2 以降は最新版チェックのために INTERNET を持つ。
+        // 曲名・設定を送るための権限ではなく、アプリ内インストールもしないことを固定する。
         val manifest = File("src/main/AndroidManifest.xml").let {
             if (it.isFile) it else File("app/src/main/AndroidManifest.xml")
         }.readText()
-        assertFalse(manifest.contains("android.permission.INTERNET"))
+        assertTrue(manifest.contains("android.permission.INTERNET"))
+        assertFalse(manifest.contains("android.permission.REQUEST_INSTALL_PACKAGES"))
     }
 
     // ------------------------------------------------ 4. 対応アプリ9個 ------
@@ -331,8 +335,9 @@ class WidgetV311Test {
         val gradle = File("build.gradle.kts").let {
             if (it.isFile) it else File("app/build.gradle.kts")
         }.readText()
-        assertTrue(gradle.contains("versionCode = 36"))
-        assertTrue(gradle.contains("versionName = \"3.1.1\""))
+        // v3.1.3: 公開用の最新版（このテストは「版が上がったら書き換える」）。
+        assertTrue(gradle.contains("versionCode = 38"))
+        assertTrue(gradle.contains("versionName = \"3.1.3\""))
     }
 
     // ------------------------------------------------------ helpers ---------

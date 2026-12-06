@@ -605,6 +605,84 @@ class WidgetRenderTest {
         WidgetPrefs.setAlphaPercent(context, 0)
     }
 
+    /**
+     * v3.1.3: 2026-12-07 の要件（案D・直径22dp）の確認用。
+     *
+     * 新しい版を保存した状態で、One UI（1×2 / 1×3 / 1×4 / 2×2 / 2×3 / 2×4）と
+     * Material 3（標準の 1×X / 2×2、円形 1 / 円形 2 / レコードの 2×2）を描く。
+     * 同じ条件でドット無しの絵も1枚描いて、差分を見られるようにする。
+     */
+    @Test
+    fun renderV313UpdateDotChecks() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        prepareNowPlaying()
+        WidgetPrefs.setShowArtist(context, true)
+        WidgetPrefs.setM3Color(context, M3Style.COLOR_ALBUM)
+        WidgetPrefs.setShowProgress(context, true)
+        WidgetPrefs.setTitleLines(context, 1)
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_ALBUM)
+        WidgetPrefs.setAlphaPercent(context, 70)
+        WidgetPrefs.setBgSaturationPercent(context, 130)
+
+        // まず「ドット無し」の比較用（1×3 と M3 2×2）。
+        UpdateState.save(context, UpdateCheckResult.UP_TO_DATE, now = 0L)
+        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
+        WidgetPrefs.setM3Container(context, M3Style.CONTAINER_CARD)
+        render(context, WidgetUpdater.Style.ONE_UI, 1, "v313-oneui-1x3-nodot")
+        render(context, WidgetUpdater.Style.M3, 3, "v313-m3-classic-2x2-nodot")
+
+        // 新しい版がある状態（v9.9.9）。
+        UpdateState.save(
+            context,
+            UpdateCheckResult(
+                UpdateInfo("v9.9.9", "9.9.9", "・テスト用の新しい版", "https://example.com/x"),
+                false
+            ),
+            now = System.currentTimeMillis()
+        )
+
+        // One UI: 全サイズ（ジャケ写ぼかし・濃さ70%）。
+        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
+        for (index in 0..5) {
+            val size = sizeName(context, WidgetUpdater.Style.ONE_UI, index)
+            render(context, WidgetUpdater.Style.ONE_UI, index, "v313-oneui-$size-dot")
+        }
+        // One UI: 標準（透明）の 1×3 と 2×2 も。
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_TRANSLUCENT)
+        WidgetPrefs.setAlphaPercent(context, 0)
+        render(context, WidgetUpdater.Style.ONE_UI, 1, "v313-oneui-clear-1x3-dot")
+        render(context, WidgetUpdater.Style.ONE_UI, 3, "v313-oneui-clear-2x2-dot")
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_ALBUM)
+        WidgetPrefs.setAlphaPercent(context, 70)
+
+        // Material 3: 標準（1×2 / 1×3 / 1×4 / 2×2 / 2×3 / 2×4）。
+        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
+        WidgetPrefs.setM3Container(context, M3Style.CONTAINER_CARD)
+        for (index in 0..5) {
+            val size = sizeName(context, WidgetUpdater.Style.M3, index)
+            render(context, WidgetUpdater.Style.M3, index, "v313-m3-classic-$size-dot")
+        }
+        // 枠カプセルの 1×3 / 2×2 も（丸の内側にドットが収まる）。
+        WidgetPrefs.setM3Container(context, M3Style.CONTAINER_PILL)
+        render(context, WidgetUpdater.Style.M3, 1, "v313-m3-classic-pill-1x3-dot")
+        render(context, WidgetUpdater.Style.M3, 3, "v313-m3-classic-pill-2x2-dot")
+        WidgetPrefs.setM3Container(context, M3Style.CONTAINER_CARD)
+
+        // Material 3: canvas のスタイル（円形 1 / 円形 2 / レコード）。
+        for ((name, design) in listOf(
+            "circle" to M3Design.CIRCLE,
+            "circleart" to M3Design.CIRCLE_ART,
+            "vinyl" to M3Design.VINYL
+        )) {
+            WidgetPrefs.setM3Design(context, design)
+            render(context, WidgetUpdater.Style.M3, 3, "v313-m3-$name-2x2-dot")
+        }
+        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
+
+        // あとのテストに持ち越さない。
+        UpdateState.save(context, UpdateCheckResult.UP_TO_DATE, now = 0L)
+    }
+
     private fun applyNowPlaying(title: String, artist: String) {
         val meta = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)

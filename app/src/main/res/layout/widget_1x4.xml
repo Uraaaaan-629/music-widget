@@ -202,4 +202,18 @@
         android:scaleType="fitXY"
         android:visibility="gone"
         android:contentDescription="@null" />
+
+    <!-- v3.1.3: 更新ありの赤いドット（案D・直径 約22dp）。更新があるときだけ
+         WidgetUpdater が VISIBLE にして、タップで更新の確認ダイアログを開く。 -->
+    <ImageView
+        android:id="@+id/widget_update_dot"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="2dp"
+        android:layout_marginEnd="2dp"
+        android:contentDescription="@string/cd_update"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_update_dot"
+        android:visibility="gone" />
 </FrameLayout>

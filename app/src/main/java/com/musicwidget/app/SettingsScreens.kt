@@ -542,18 +542,41 @@ private fun PrepareDetail(state: AppState) {
 /**
  * v3.1.1: 対応アプリの並び順（表示名とパッケージ）。
  * 機能追加が同じ並びになるよう、画面側はこのリストだけを見る。
+ *
+ * v3.1.3: [sortKey] を追加した。先頭の数字で「アルファベット名（0）」と
+ * 「五十音順の名前（1）」を分け、後ろは並べ替え用の文字列。
+ * （五十音は読みをひらがなで持つ。ボカコレ → 「ほかこれ」）
  */
+internal class PlayerRowSpec(val labelRes: Int, val pkg: String, val sortKey: String)
+
 private val PLAYER_ROWS = listOf(
-    R.string.player_apple to NowPlaying.APPLE_MUSIC_PACKAGE,
-    R.string.player_spotify to NowPlaying.SPOTIFY_PACKAGE,
-    R.string.player_youtubemusic to NowPlaying.YOUTUBE_MUSIC_PACKAGE,
-    R.string.player_amazon to NowPlaying.AMAZON_MUSIC_PACKAGE,
-    R.string.player_line to NowPlaying.LINE_MUSIC_PACKAGE,
-    R.string.player_awa to NowPlaying.AWA_PACKAGE,
-    R.string.player_soundcloud to NowPlaying.SOUNDCLOUD_PACKAGE,
-    R.string.player_nintendo to NowPlaying.NINTENDO_MUSIC_PACKAGE,
-    R.string.player_bokacolle to NowPlaying.BOKACOLLE_PACKAGE
+    PlayerRowSpec(R.string.player_apple, NowPlaying.APPLE_MUSIC_PACKAGE, "0apple music"),
+    PlayerRowSpec(R.string.player_spotify, NowPlaying.SPOTIFY_PACKAGE, "0spotify"),
+    PlayerRowSpec(R.string.player_youtubemusic, NowPlaying.YOUTUBE_MUSIC_PACKAGE, "0youtube music"),
+    PlayerRowSpec(R.string.player_amazon, NowPlaying.AMAZON_MUSIC_PACKAGE, "0amazon music"),
+    PlayerRowSpec(R.string.player_line, NowPlaying.LINE_MUSIC_PACKAGE, "0line music"),
+    PlayerRowSpec(R.string.player_awa, NowPlaying.AWA_PACKAGE, "0awa"),
+    PlayerRowSpec(R.string.player_soundcloud, NowPlaying.SOUNDCLOUD_PACKAGE, "0soundcloud"),
+    PlayerRowSpec(R.string.player_nintendo, NowPlaying.NINTENDO_MUSIC_PACKAGE, "0nintendo music"),
+    PlayerRowSpec(R.string.player_bokacolle, NowPlaying.BOKACOLLE_PACKAGE, "1ほかこれ")
 )
+
+/**
+ * v3.1.3: 設定画面の「対応アプリ」の並び。
+ *
+ * **オンにしているアプリを一番上**に集め、残りを下に置く。それぞれの
+ * 中は「アルファベット → 五十音順」。オン／オフを切り替えると、その場で
+ * 并びが入れ替わる（本人の「追加した順でバラバラ」の解消）。
+ */
+internal fun orderedPlayerPackages(
+    enabled: Collection<String>,
+    rows: List<PlayerRowSpec> = PLAYER_ROWS
+): List<String> = rows
+    .sortedWith(
+        compareBy<PlayerRowSpec> { if (enabled.contains(it.pkg)) 0 else 1 }
+            .thenBy { it.sortKey }
+    )
+    .map { it.pkg }
 
 @Composable
 private fun PlayersDetail(state: AppState) {
@@ -570,7 +593,10 @@ private fun PlayersDetail(state: AppState) {
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-            for ((labelRes, pkg) in PLAYER_ROWS) {
+            // v3.1.3: オンが上・オフが下（それぞれアルファベット → 五十音順）。
+            val ordered = remember(look.players) { orderedPlayerPackages(look.players) }
+            for (pkg in ordered) {
+                val labelRes = PLAYER_ROWS.firstOrNull { it.pkg == pkg }?.labelRes ?: continue
                 PlayerRow(
                     label = stringRes(labelRes),
                     checked = look.players.contains(pkg),
@@ -686,7 +712,7 @@ private fun UpdatesDetail() {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                stringRes(R.string.update_312_changes),
+                stringRes(R.string.update_313_changes),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 lineHeight = MaterialTheme.typography.bodyMedium.lineHeight

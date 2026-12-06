@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1.3: ウィジェット右上の「更新あり」ドット（案D・直径 約22dp）。
+
+     赤い丸（#FF3B30）の外側に白いフチ（2dp）を付けた1枚。
+     フチは stroke ではなく、白い円の上に 2dp 内側の赤い円を重ねて作る
+     （stroke は線の中心が円の縁に乗るので、外側の半分が ImageView の
+      大きさで切り取られ、細く見えてしまうため）。
+
+     出し入れは WidgetUpdater が setViewVisibility で行う（更新が無いときは
+     gone）。canvas 描画のスタイル（円形 1 / 円形 2 / レコード）は、この
+     drawable ではなく M3Canvas が同じ寸法・同じ色で描く。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#FFFFFF" />
+        </shape>
+    </item>
+    <item
+        android:bottom="2dp"
+        android:left="2dp"
+        android:right="2dp"
+        android:top="2dp">
+        <shape android:shape="oval">
+            <solid android:color="#FF3B30" />
+        </shape>
+    </item>
+</layer-list>
