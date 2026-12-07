@@ -60,7 +60,7 @@ object UpdateNotifier {
         maxChars: Int = BODY_MAX_CHARS,
         fallback: String = "タップするとリリースページが開きます。"
     ): String {
-        val lines = UpdateChecker.withoutControlTags(body)
+        val mapped = UpdateChecker.withoutControlTags(body)
             .lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -73,8 +73,11 @@ object UpdateNotifier {
                     .replace("`", "")
             }
             .filter { it.isNotEmpty() }
-            .take(maxLines)
             .toList()
+        // リリースノートの冒頭が「公開しました」のような見出しの文でも、通知には
+        // 中身（箇条書き）を出す。箇条書きが無いときだけ、先頭の行を使う。
+        val bullets = mapped.filter { it.startsWith("・") }
+        val lines = (if (bullets.isNotEmpty()) bullets else mapped).take(maxLines)
         if (lines.isEmpty()) return fallback
         val text = lines.joinToString("\n")
         return if (text.length <= maxChars) text else text.take(maxChars).trimEnd() + "…"

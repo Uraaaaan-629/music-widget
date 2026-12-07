@@ -187,6 +187,14 @@ class WidgetV314Test {
         assertEquals("タップするとリリースページが開きます。", UpdateNotifier.bodyFor("[必須]"))
         assertEquals("タップするとリリースページが開きます。", UpdateNotifier.bodyFor(""))
 
+        // 冒頭が「公開しました」の文でも、通知には箇条書きの中身を出す。
+        assertEquals(
+            "・修正A\n・修正B",
+            UpdateNotifier.bodyFor("Music Widget v3.1.4 を公開しました。\n\n【新しいこと】\n- 修正A\n- 修正B")
+        )
+        // 箇条書きが無ければ、先頭の行をそのまま使う。
+        assertEquals("短いお知らせ", UpdateNotifier.bodyFor("短いお知らせ"))
+
         // 長すぎるときは切って「…」。
         val long = UpdateNotifier.bodyFor("あ".repeat(400), maxLines = 1, maxChars = 20)
         assertTrue(long.length <= 21)
