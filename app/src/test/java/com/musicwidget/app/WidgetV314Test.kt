@@ -333,7 +333,12 @@ class WidgetV314Test {
             val title = view.findViewById<TextView>(R.id.widget_lock_title)
             val action = view.findViewById<TextView>(R.id.widget_lock_action)
             assertNotNull(title)
-            assertEquals("アップデートが必要です", title.text.toString())
+            // 中では2行に分けているが、読む文字は同じ。
+            assertEquals(
+                "アップデートが必要です",
+                title.text.toString().replace("\n", "")
+            )
+            assertEquals(2, title.text.toString().split("\n").size)
             assertNotNull(action)
             assertEquals("タップして更新", action.text.toString())
             assertNotNull(view.findViewById<android.view.View>(R.id.widget_lock_root))

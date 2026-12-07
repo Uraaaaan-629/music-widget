@@ -16,6 +16,9 @@
 
     <!-- v3.1.4: 強制アップデート中の案内カード（ウィジェット） -->
     <string name="lock_title">アップデートが必要です</string>
+    <!-- ウィジェットの中では「アップデートが / 必要です」の2行に分ける
+         （1×2 の 78dp でも読みやすく、途中で不自然に折れないように）。 -->
+    <string name="lock_title_lines">アップデートが\n必要です</string>
     <string name="lock_action">タップして更新</string>
     <string name="cd_lock">アップデートが必要です。タップするとリリースページが開きます</string>
 

@@ -41,10 +41,11 @@
             android:fontFamily="sans-serif-medium"
             android:gravity="center"
             android:includeFontPadding="false"
+            android:lineSpacingExtra="1dp"
             android:maxLines="2"
-            android:text="@string/lock_title"
+            android:text="@string/lock_title_lines"
             android:textColor="@color/widget_lock_text"
-            android:textSize="15sp" />
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/widget_lock_action"
