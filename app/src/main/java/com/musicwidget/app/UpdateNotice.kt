@@ -16,6 +16,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 
 /**
  * v3.1.1: 「Music Widget v3.1.1 に更新しました」のお知らせ。
@@ -83,7 +86,7 @@ fun UpdateNoticeDialog() {
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    stringRes(R.string.update_313_changes),
+                    stringRes(R.string.update_314_changes),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -92,6 +95,62 @@ fun UpdateNoticeDialog() {
         confirmButton = {
             TextButton(onClick = { show = false }) {
                 Text(stringRes(R.string.update_dialog_ok))
+            }
+        }
+    )
+}
+
+/**
+ * v3.1.4: 強制アップデートのお知らせ（キャンセル不可）。
+ *
+ * リリースノートの `[必須]` / `[min: ...]` が当てはまるときだけ出る。
+ *  - 外側をタップしても、戻るキーを押しても閉じない（[onDismissRequest] が何もしない）。
+ *  - 閉じるボタンは無く、「アップデートする」でリリースページをブラウザで開く。
+ *  - 開いたあともアプリに戻るとこのダイアログが残るので、ついでに設定を
+ *    いじって「あとで」とはできない（それが「強制」の意味）。新しい APK を
+ *    入れて版が上がれば、条件が外れて自然に消える。
+ */
+@Composable
+fun ForcedUpdateDialog(state: AppState) {
+    val context = LocalContext.current
+    val forced = state.forcedUpdate ?: return
+    AlertDialog(
+        // 閉じる道を作らない（タップ外・戻るキーとも無効）。
+        onDismissRequest = { },
+        title = {
+            Text(
+                stringRes(R.string.forced_title),
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    stringRes(R.string.forced_body, forced.versionName),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    stringRes(R.string.forced_current, BuildConfig.VERSION_NAME),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val opened = runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(forced.htmlUrl))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.isSuccess
+                if (!opened) {
+                    Toast.makeText(context, R.string.update_open_failed, Toast.LENGTH_SHORT).show()
+                }
+            }) {
+                Text(stringRes(R.string.forced_action))
             }
         }
     )

@@ -7,8 +7,10 @@ import android.graphics.Color
 import android.media.MediaMetadata
 import android.media.session.PlaybackState
 import android.os.SystemClock
+import android.view.LayoutInflater
 import android.view.View
 import android.widget.FrameLayout
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -681,6 +683,53 @@ class WidgetRenderTest {
 
         // あとのテストに持ち越さない。
         UpdateState.save(context, UpdateCheckResult.UP_TO_DATE, now = 0L)
+    }
+
+    /**
+     * v3.1.4: 強制アップデート中の案内カード（One UI / M3 共通の見た目）。
+     *
+     * 1行（1×2 / 1×4）はカプセル、2行（2×2 / 2×4）はカード。ウィジェットと同じ
+     * レイアウトを実寸で描くので、文字の折り返しや余白をそのまま確認できる。
+     */
+    @Test
+    fun renderV314LockCards() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        WidgetPrefs.reset(context)
+        val info = UpdateInfo("v9.9.9", "9.9.9", "[必須]", "https://example.com/release")
+        renderLock(context, wide = true, 170f, 78f, "v314-lock-wide-1x2")
+        renderLock(context, wide = true, 340f, 78f, "v314-lock-wide-1x4")
+        renderLock(context, wide = false, 170f, 165f, "v314-lock-card-2x2")
+        renderLock(context, wide = false, 340f, 165f, "v314-lock-card-2x4")
+        assertEquals("アップデートが必要です", info.let { context.getString(R.string.lock_title) })
+    }
+
+    private fun renderLock(
+        context: Context,
+        wide: Boolean,
+        widthDp: Float,
+        heightDp: Float,
+        name: String
+    ) {
+        val density = context.resources.displayMetrics.density
+        val w = (widthDp * density).toInt()
+        val h = (heightDp * density).toInt()
+        val layout = if (wide) R.layout.widget_locked_wide else R.layout.widget_locked
+        val parent = FrameLayout(context)
+        val view = LayoutInflater.from(context).inflate(layout, parent, false)
+        parent.addView(view, FrameLayout.LayoutParams(w, h))
+        parent.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+        )
+        parent.layout(0, 0, w, h)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        // ホーム画面の壁紙の代わり（前のプレビューと同じ灰色）。
+        canvas.drawColor(Color.rgb(52, 58, 68))
+        parent.draw(canvas)
+        FileOutputStream(File(outDir, "$name.png")).use {
+            out.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
     }
 
     private fun applyNowPlaying(title: String, artist: String) {

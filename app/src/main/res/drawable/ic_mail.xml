@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1.4: 「バグ報告・お問い合わせ」（封筒）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#0E3550"
+        android:pathData="M3,5.5h18a1,1 0,0 1,1 1v11a1,1 0,0 1,-1 1H3a1,1 0,0 1,-1 -1v-11a1,1 0,0 1,1 -1zM12,12.4L4.7,7.3h14.6L12,12.4zM4,8.6v7.9h16V8.6l-7.4,5.2a1,1 0,0 1,-1.2 0L4,8.6z" />
+</vector>

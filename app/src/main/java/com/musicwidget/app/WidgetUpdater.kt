@@ -165,6 +165,9 @@ object WidgetUpdater {
     /** v3.1.3: 更新ありドット（アプリの更新確認ダイアログを開く）。 */
     private const val RC_UPDATE = 15
 
+    /** v3.1.4: 案内カードをタップしたときに開くリリースページ。 */
+    private const val RC_LOCK = 16
+
     /** The white ink the widget uses on dark surfaces. */
     private const val INK_WHITE = 0xFFFFFFFF.toInt()
 
@@ -945,12 +948,64 @@ object WidgetUpdater {
         options: Bundle,
         style: Style
     ) {
+        // v3.1.4: 強制アップデートの対象なら、通常の絵の代わりに案内カードを出す。
+        // 曲・操作ボタンは出さないので、ウィジェットからは何も動かせない。
+        val forced = try {
+            UpdateState.forced(context)
+        } catch (t: Throwable) {
+            null
+        }
+        if (forced != null) {
+            manager.updateAppWidget(appWidgetId, lockedRemoteViews(context, options, forced, style))
+            return
+        }
         val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             responsive(context, style)
         } else {
             legacy(context, options, style)
         }
         manager.updateAppWidget(appWidgetId, views)
+    }
+
+    /**
+     * v3.1.4: 強制アップデート中の案内カード。
+     *
+     * 1行（高さ 120dp 未満）は横並びのカプセル、2行以上は縦積みのカードにする
+     * （同じ内容でも、78dp の高さに縦積みは入らないため）。Android 12 以上は
+     * サイズの地図に入れておき、One UI のハンドルで大きさを変えても崩れない
+     * ようにする。タップするとリリースページ（ブラウザ）が開く。
+     */
+    internal fun lockedRemoteViews(
+        context: Context,
+        options: Bundle,
+        info: UpdateInfo,
+        style: Style = Style.ONE_UI
+    ): RemoteViews {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val map = HashMap<SizeF, RemoteViews>()
+            for (variant in variants(style)) {
+                map[SizeF(variant.widthDp, variant.heightDp)] = lockedSingle(context, variant.heightDp < 120f, info)
+            }
+            return RemoteViews(map)
+        }
+        val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+        return lockedSingle(context, height <= 0 || height < 120, info)
+    }
+
+    /** 案内カード1枚（[wide] で 1行用の横並びを選ぶ）。 */
+    internal fun lockedSingle(context: Context, wide: Boolean, info: UpdateInfo): RemoteViews {
+        val views = RemoteViews(
+            context.packageName,
+            if (wide) R.layout.widget_locked_wide else R.layout.widget_locked
+        )
+        views.setTextViewText(R.id.widget_lock_title, context.getString(R.string.lock_title))
+        views.setTextViewText(R.id.widget_lock_action, context.getString(R.string.lock_action))
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(info.htmlUrl))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        activityIntent(context, intent, RC_LOCK)?.let {
+            views.setOnClickPendingIntent(R.id.widget_lock_root, it)
+        }
+        return views
     }
 
     /** Every size pre-built, so One UI can reflow while the user drags the handle. */
@@ -1591,6 +1646,8 @@ object WidgetUpdater {
      */
     fun updateProgressOnly(context: Context) {
         if (!WidgetPrefs.showProgress(context)) return
+        // v3.1.4: 強制アップデート中の案内カードにはバーが無い。部分更新もしない。
+        if (try { UpdateState.forced(context) } catch (t: Throwable) { null } != null) return
         val app = context.applicationContext
         val manager = AppWidgetManager.getInstance(app) ?: return
         updateProgressProvider(app, manager, MusicWidgetProvider::class.java, Style.ONE_UI)

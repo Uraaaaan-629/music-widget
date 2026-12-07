@@ -11,6 +11,12 @@
          追加しません。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- v3.1.4: 新しい版が公開されたことを通知で知らせるために使います
+         （Android 13 以上。初回起動時に一度だけ許可を聞きます）。
+         通知の中身は「新しい版の番号」とリリースノートの要約だけで、
+         曲名・設定などは含めません。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Android 11+ package visibility: needed for getLaunchIntentForPackage()
          to resolve each supported player. -->
     <queries>

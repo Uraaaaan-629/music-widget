@@ -1,5 +1,6 @@
 package com.musicwidget.app
 
+import android.os.Build
 import android.util.Log
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -109,7 +110,11 @@ object UpdateChecker {
      * JSON をそのまま渡されたときの保険）。`html_url` が空でも
      * リリース一覧の URL に落として、ボタンが無反応にならないようにする。
      */
-    internal fun parse(json: String, currentVersion: String): UpdateInfo? {
+    internal fun parse(
+        json: String,
+        currentVersion: String,
+        deviceSdk: Int = Build.VERSION.SDK_INT
+    ): UpdateInfo? {
         val root = JSONObject(json)
         if (root.optBoolean("draft", false) || root.optBoolean("prerelease", false)) return null
 
@@ -118,14 +123,83 @@ object UpdateChecker {
         val version = tag.removePrefix("v").removePrefix("V").trim()
         if (version.isEmpty() || !isNewer(version, currentVersion)) return null
 
+        val body = root.optString("body").trim()
+        // v3.1.4: [min_sdk: N] は「この版が動く最低の Android」。端末がそれより
+        // 古ければ、この版は非対応として **何もしない**（通知・赤ドット・強制ロックの
+        // どれも出さない）。新しい版があること自体を知らせない。
+        if (!supportedOn(minSdk(body), deviceSdk)) return null
+
         val html = root.optString("html_url").trim()
         return UpdateInfo(
             tagName = tag,
             versionName = version,
-            body = root.optString("body").trim(),
+            body = body,
             htmlUrl = html.ifEmpty { "https://github.com/$REPO/releases" }
         )
     }
+
+    // ------------------------------------------- v3.1.4 リリース本文の指定 --
+
+    /**
+     * リリースノートに書ける強制アップデートの指定（v3.1.4）。
+     *
+     *  - `[min: 3.1.5]` … この版より古いアプリは強制アップデート。
+     *    「この版からは 3.1.5 以上が必要」という下限として読む。
+     *  - `[必須]` … 新しい版がある限り強制アップデート。
+     *  - `[min_sdk: 33]` … Android 13（API 33）未満の端末はこの版の対象外。
+     *
+     * どれも本文のどこに書いてもよい（行の途中でも拾う）。
+     */
+    internal val MIN_VERSION_TAG = Regex("""\[\s*min\s*:\s*v?([0-9][0-9A-Za-z.\-]*)\s*]""")
+    internal val MIN_SDK_TAG = Regex("""\[\s*min_sdk\s*:\s*(\d+)\s*]""")
+    internal val MANDATORY_TAG = Regex("""\[\s*必須\s*]""")
+
+    /** `[min: 3.1.5]` の `3.1.5`。指定が無ければ null。 */
+    internal fun minVersion(body: String): String? =
+        MIN_VERSION_TAG.find(body)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+
+    /** `[min_sdk: 33]` の `33`。指定が無ければ null。 */
+    internal fun minSdk(body: String): Int? =
+        MIN_SDK_TAG.find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+    /** `[必須]` が書かれているか。 */
+    internal fun isMandatory(body: String): Boolean = MANDATORY_TAG.containsMatchIn(body)
+
+    /**
+     * この版が動く最低の Android（API レベル）。
+     *
+     * 指定が無い・読めないときは「すべての端末で動く」とみなす（null）。
+     * 端末が対応していない版は、更新の知らせそのものを出さない。
+     */
+    internal fun supportedOn(minSdk: Int?, deviceSdk: Int = Build.VERSION.SDK_INT): Boolean =
+        minSdk == null || deviceSdk >= minSdk
+
+    /**
+     * いまの版から、このリリースへ強制的に上げる必要があるか。
+     *
+     *  - `[必須]` があれば true。
+     *  - `[min: X.Y.Z]` は「X.Y.Z 未満なら強制」。いまの版が X.Y.Z より
+     *    古いときだけ true（`3.1.10` > `3.1.9` のような数値比較）。
+     */
+    internal fun forceRequired(body: String, currentVersion: String): Boolean {
+        if (isMandatory(body)) return true
+        val min = minVersion(body) ?: return false
+        return isNewer(min, currentVersion)
+    }
+
+    /**
+     * v3.1.4: 本文から `[min: ...]` `[必須]` `[min_sdk: ...]` を取り除いた文面。
+     *
+     * 通知やダイアログに出す要約に、制御用の記号がそのまま見えてしまわない
+     * ようにする。取り除いたあと空になった行は [summary] が落とす。
+     */
+    internal fun withoutControlTags(body: String): String = body
+        .replace(MIN_SDK_TAG, "")
+        .replace(MIN_VERSION_TAG, "")
+        .replace(MANDATORY_TAG, "")
+        // 記号を抜いた跡の「二重の空白」と行末の空白を整える（行数は変えない）。
+        .lineSequence()
+        .joinToString("\n") { line -> line.replace(Regex("[ \\t]{2,}"), " ").trim() }
 
     /**
      * セマンティックバージョンの数値比較（`v` は外す）。
@@ -160,7 +234,7 @@ object UpdateChecker {
      * （全文は「GitHub を開く」で読める）。
      */
     internal fun summary(body: String, maxChars: Int = 900): String {
-        val lines = body.lineSequence()
+        val lines = withoutControlTags(body).lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .filterNot { it.startsWith("|") }

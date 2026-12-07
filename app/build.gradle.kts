@@ -114,8 +114,17 @@ android {
         //  - 設定の「対応アプリ」を「オンが上＋アルファベット → 五十音順」へ。
         //  - GitHub のユーザー名変更（Uraaaaan-629 → Uraaaaan）に合わせて
         //    UpdateChecker / README の URL を更新。
-        versionCode = 38
-        versionName = "3.1.3"
+        // v3.1.4: 通知・強制アップデート・問い合わせ。
+        //  - 新しい版が見つかったら、同じタグにつき1回だけ端末の通知で知らせる
+        //    （POST_NOTIFICATIONS。Android 13+ は初回起動で一度だけ許可を聞く）。
+        //  - リリースノートの `[必須]` / `[min: X.Y.Z]` で強制アップデート、
+        //    `[min_sdk: N]` で「この版が動く最低の Android」を指定できる。
+        //    強制のときはウィジェットを案内カードに切り替えて操作を無効化し、
+        //    アプリ起動時はキャンセルできないダイアログを出す。
+        //  - 設定の一番下に「バグ報告・お問い合わせ」（Google フォームに
+        //    v3.1.4 / 端末名 / Android の版を事前入力して開く）。
+        versionCode = 39
+        versionName = "3.1.4"
     }
 
     signingConfigs {

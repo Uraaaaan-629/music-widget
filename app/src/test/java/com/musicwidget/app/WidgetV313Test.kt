@@ -295,8 +295,8 @@ class WidgetV313Test {
         for (word in listOf("ドット", "22dp", "並び", "8時間", "Uraaaaan/music-widget")) {
             assertTrue("更新内容に「$word」が無い", changes.contains(word))
         }
-        assertEquals("v3.1.3 の変更点", string("updates_subtitle"))
-        assertTrue(string("update_dialog_body").contains("v3.1.2"))
+        assertEquals("v3.1.4 の変更点", string("updates_subtitle"))
+        assertTrue(string("update_dialog_body").contains("v3.1.3"))
         assertTrue(string("cd_update").contains("新しいバージョン"))
         // プライバシーポリシーの「確認するタイミング」も実装に合わせる。
         val privacy = string("privacy_body")
@@ -308,10 +308,10 @@ class WidgetV313Test {
         val gradle = File("build.gradle.kts").let {
             if (it.isFile) it else File("app/build.gradle.kts")
         }.readText()
-        assertTrue(gradle.contains("versionCode = 38"))
-        assertTrue(gradle.contains("versionName = \"3.1.3\""))
-        assertEquals("3.1.3", BuildConfig.VERSION_NAME)
-        assertEquals(38, BuildConfig.VERSION_CODE)
+        assertTrue(gradle.contains("versionCode = 39"))
+        assertTrue(gradle.contains("versionName = \"3.1.4\""))
+        assertEquals("3.1.4", BuildConfig.VERSION_NAME)
+        assertEquals(39, BuildConfig.VERSION_CODE)
     }
 
     // ------------------------------------------------------ helpers ---------

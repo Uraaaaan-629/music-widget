@@ -76,13 +76,34 @@ object UpdateState {
         current: String = BuildConfig.VERSION_NAME
     ): Boolean = pending(context, current) != null
 
-    /** 保存している版が、いまの版より新しいときだけ [UpdateInfo]。 */
+    /**
+     * 保存している版が、いまの版より新しいときだけ [UpdateInfo]。
+     *
+     * v3.1.4: `[min_sdk: N]` でこの端末が対象外になっている版は、新しいと
+     * しても返さない（赤ドットも通知も、強制ロックもしない）。
+     */
     fun pending(
         context: Context,
         current: String = BuildConfig.VERSION_NAME
     ): UpdateInfo? {
         val stored = latest(context) ?: return null
-        return if (UpdateChecker.isNewer(stored.versionName, current)) stored else null
+        if (!UpdateChecker.isNewer(stored.versionName, current)) return null
+        if (!UpdateChecker.supportedOn(UpdateChecker.minSdk(stored.body))) return null
+        return stored
+    }
+
+    /**
+     * v3.1.4: 強制アップデートの対象なら、その新しい版。
+     *
+     * リリースノートの `[必須]`（新しい版がある限り）か `[min: X.Y.Z]`
+     * （いまの版が X.Y.Z 未満）が当てはまるときだけ返す。当てはまらなければ
+     * null で、従来どおり「任意の更新（赤ドット＋通知）」になる。
+     */
+    fun forced(
+        context: Context,
+        current: String = BuildConfig.VERSION_NAME
+    ): UpdateInfo? = pending(context, current)?.takeIf {
+        UpdateChecker.forceRequired(it.body, current)
     }
 
     /**
@@ -126,6 +147,15 @@ object UpdateState {
             UpdateCheckResult.FAILED
         }
         save(context, result)
+        // v3.1.4: 新しい版を見つけたら、同じタグにつき1回だけ通知する。
+        // （通知の許可が無い・既に出した、のどちらでも静かに何もしない）
+        result.info?.let { info ->
+            try {
+                UpdateNotifier.notifyOnce(context, info)
+            } catch (t: Throwable) {
+                Log.i(TAG, "notify skipped: ${t.javaClass.simpleName}")
+            }
+        }
         return result
     }
 
@@ -147,9 +177,9 @@ object UpdateState {
         if (!running.compareAndSet(false, true)) return
         Thread({
             val before = try {
-                hasUpdate(app, current)
+                pending(app, current)?.let { it.tagName + ":" + UpdateChecker.forceRequired(it.body, current) }
             } catch (t: Throwable) {
-                false
+                null
             }
             try {
                 checkNow(app, current)
@@ -157,7 +187,7 @@ object UpdateState {
                 running.set(false)
             }
             val after = try {
-                hasUpdate(app, current)
+                pending(app, current)?.let { it.tagName + ":" + UpdateChecker.forceRequired(it.body, current) }
             } catch (t: Throwable) {
                 before
             }

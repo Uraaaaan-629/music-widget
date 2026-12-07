@@ -12,6 +12,14 @@
     <color name="off">#F04438</color>
     <color name="widget_text">#FFFFFFFF</color>
 
+    <!-- v3.1.4: 強制アップデート中の案内カード（One UI / M3 共通）。
+         アプリのアイコンと同じモノトーン（#1C1F24 × #EEF2F5）に、
+         アクセントの淡いブルーだけを足す。 -->
+    <color name="widget_lock_bg">#F21C1F24</color>
+    <color name="widget_lock_stroke">#33FFFFFF</color>
+    <color name="widget_lock_text">#FFEEF2F5</color>
+    <color name="widget_lock_accent">#FFA8C7FF</color>
+
     <!-- One UI widget surface. Drawn opaque; the visible strength comes from
          ImageView.setImageAlpha (透明=0 / 半透明=スライダー / 背景あり=255). -->
     <color name="widget_bg_base">#FF1C1D22</color>

@@ -74,6 +74,23 @@ class AppState(val activity: MainActivity) {
         private set
 
     /**
+     * v3.1.4: 強制アップデートの対象（リリースノートの `[必須]` / `[min: ...]`）。
+     * null なら従来どおりの任意の更新。起動時に保存値から、確認が終わったら
+     * その結果から入れ直す。画面はこれが入っている間、キャンセルできない
+     * ダイアログを出し続ける（[AppRoot] の [ForcedUpdateDialog]）。
+     */
+    var forcedUpdate by mutableStateOf<UpdateInfo?>(null)
+        private set
+
+    /**
+     * v3.1.4: 設定の「バグ報告・お問い合わせ」。Google フォームをブラウザで開く
+     * （バージョンと端末名だけを事前入力。送るかどうかはフォーム側で決められる）。
+     */
+    fun openInquiry() {
+        SupportForm.open(activity)
+    }
+
+    /**
      * v3.1.3: ウィジェットの「更新あり」ドットから開かれたときの合図。
      * メイン画面が一度読んだら [consumeUpdateDialogRequest] で false に戻す。
      */
@@ -107,6 +124,7 @@ class AppState(val activity: MainActivity) {
             }
             updateCheckHandler.post {
                 update = result.info ?: UpdateState.pending(activity)
+                forcedUpdate = UpdateState.forced(activity)
                 updateCheckFailed = result.failed
                 updateChecking = false
                 // ドットの有無（＝ウィジェットの絵）が変わったかもしれない。
@@ -162,6 +180,9 @@ class AppState(val activity: MainActivity) {
             openUpdateOnLaunch = true
             if (update == null) update = UpdateState.pending(activity)
         }
+        // v3.1.4: 強制アップデートの対象なら、保存値の時点で先にダイアログを出す
+        // （画面を開いた直後から、閉じられないお知らせが出る）。
+        forcedUpdate = UpdateState.forced(activity)
         revision++
         if (granted) scheduleWidgetUpdate()
         // v3.1.2: 起動したときに一度だけ最新版を見に行く（結果は右上のチップに出る）。

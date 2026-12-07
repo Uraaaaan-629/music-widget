@@ -82,6 +82,9 @@ fun AppRoot(state: AppState) {
 
                 SettingsSheet(state)
 
+                // v3.1.4: 強制アップデート（キャンセル不可）。任意の更新のお知らせより先に出す。
+                ForcedUpdateDialog(state)
+
                 // v3.1.1: 起動ごとに一度だけ「更新しました」を出す（前回の versionCode と比較）。
                 UpdateNoticeDialog()
             }

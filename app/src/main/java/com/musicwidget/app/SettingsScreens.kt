@@ -163,6 +163,23 @@ fun SettingsSheet(state: AppState) {
                 index = 4
             ) { go(Route.MISC) }
 
+            // v3.1.4: 設定の一番下に「バグ報告・お問い合わせ」。
+            // Google フォームをブラウザで開き、バージョンと端末名を自動で入れる。
+            Text(
+                stringRes(R.string.support_label),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp, top = 14.dp, bottom = 2.dp)
+            )
+            SheetItem(
+                iconRes = R.drawable.ic_mail,
+                title = stringRes(R.string.inquiry_title),
+                subtitle = stringRes(R.string.inquiry_subtitle),
+                badge = SheetBadge.Inquiry,
+                shown = shown,
+                index = 5
+            ) { state.openInquiry() }
+
             Spacer(Modifier.height(16.dp))
             Text(
                 stringRes(R.string.settings_version, BuildConfig.VERSION_NAME),
@@ -188,6 +205,7 @@ enum class SheetBadge(val bg: Long, val ink: Long) {
     Players(0xFFDCD8FF, 0xFF2A2670), // インディゴ寄りのラベンダー — 対応アプリ
     Usage(0xFFE7DBFF, 0xFF362068), // 淡いラベンダー — 使い方
     Misc(0xFFE3E0EC, 0xFF2C2937), // 淡いグレー — その他（v3.1.1）
+    Inquiry(0xFFD6EAF7, 0xFF0E3550), // 淡い水色 — バグ報告・お問い合わせ（v3.1.4）
     Reset(0xFFFDDBD7, 0xFF5B1411), // 淡いコーラル（赤系） — リセット
     Privacy(0xFFD9EDE6, 0xFF10453A), // 淡いミント — プライバシーポリシー（v3.1.1）
     Updates(0xFFE8E4D3, 0xFF413B1D) // 淡いサンド — 更新履歴（v3.1.1）
@@ -712,7 +730,7 @@ private fun UpdatesDetail() {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                stringRes(R.string.update_313_changes),
+                stringRes(R.string.update_314_changes),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
