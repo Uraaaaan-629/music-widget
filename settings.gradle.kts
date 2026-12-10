@@ -16,5 +16,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AppleMusicOneUIWidget"
+rootProject.name = "MusicWidget"
 include(":app")

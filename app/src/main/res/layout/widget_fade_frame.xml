@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.2-bate12: 曲が変わるときのクロスフェード用の「1枚絵」フレーム。
+
+     前の絵と新しい絵を混ぜた合成ビットマップを、このレイアウト1枚として
+     約110〜175ms 間隔で送る（WidgetUpdater.sendCrossFade）。本番の
+     レイアウトを毎フレーム組み立てると重くてホームに間引かれるため、
+     全画面の ImageView 1枚だけの専用レイアウトにしている。
+
+     タップは要らない（0.1秒ごとに差し替わるので、押してもすぐ実物に戻る）。
+     背景は透明。ビットマップ側に角丸が焼き込んであるので、外側は
+     壁紙がそのまま見える。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/transparent">
+
+    <ImageView
+        android:id="@+id/widget_fade_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:contentDescription="@null" />
+</FrameLayout>

@@ -23,6 +23,14 @@ object CrashStore {
     private const val FILE_SEEN = "seen"
     private const val VERSION_PREFIX = "APP_VERSION="
 
+    /**
+     * v3.2-bate14: 診断情報を残しておく期間（30日）。
+     *
+     * 古いエラーは、いまの版を直すのに役立たないうえ、端末に残し続ける理由も
+     * ない。起動時にこれを過ぎたファイルは自動で消す（[prune]）。
+     */
+    internal const val KEEP_MS = 30L * 24L * 60L * 60L * 1000L
+
     private fun dirOf(context: Context) = File(context.filesDir, DIR)
     private fun crashFile(context: Context) = File(dirOf(context), FILE_CRASH)
     private fun seenFile(context: Context) = File(dirOf(context), FILE_SEEN)
@@ -71,6 +79,56 @@ object CrashStore {
         } catch (t: Throwable) {
             Log.e(TAG, "could not mark the crash as seen", t)
         }
+    }
+
+    /**
+     * v3.2-bate14: 保存した診断情報（`last-crash.txt`）を消す。
+     *
+     * エラー画面の「診断情報を削除」から呼ぶ。利用者が内容を確認・コピーしたあと、
+     * 端末に残したくないときに自分で消せるようにするため（端末の設定からアプリの
+     * 保存データを消さなくてもよい）。ファイルが無ければ true（消えている）。
+     */
+    fun delete(context: Context): Boolean = try {
+        val file = crashFile(context)
+        val removed = !file.exists() || file.delete()
+        // 「見た」印も一緒に消す（次回の起動で古い画面を出さない）。
+        try {
+            seenFile(context).delete()
+        } catch (ignored: Throwable) {
+            // 印が残っていても、本体が無ければ画面は出ない。
+        }
+        // v3.2-bate14: 中身が空になった crash/ フォルダも消す
+        // （端末に空のフォルダだけ残さない）。
+        try {
+            val dir = dirOf(context)
+            if (dir.isDirectory && (dir.listFiles()?.isEmpty() != false)) dir.delete()
+        } catch (ignored: Throwable) {
+            // 消せなくても、診断情報そのものは消えている。
+        }
+        removed
+    } catch (t: Throwable) {
+        Log.e(TAG, "could not delete the crash file", t)
+        false
+    }
+
+    /**
+     * v3.2-bate14: [KEEP_MS]（30日）より古い診断情報を自動で消す。
+     *
+     * アプリの起動時（[WidgetApp.onCreate]）に呼ぶ。消したら true。
+     * 保存時刻はファイルの更新時刻（書いた時刻）で見る。
+     */
+    fun prune(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean = try {
+        val file = crashFile(context)
+        if (!file.isFile) {
+            false
+        } else if (nowMs - file.lastModified() > KEEP_MS) {
+            delete(context)
+        } else {
+            false
+        }
+    } catch (t: Throwable) {
+        Log.e(TAG, "could not prune the crash file", t)
+        false
     }
 
     /** 画面に出す本文（1行目のバージョン行を落としたもの）。 */

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.2-bate12-fade: 前の絵が抜けていく側。alpha だけで、scale / translate は使わない
+     （本人の「アニメーション自体がくそきもい」＝拡大縮小・スライドが気持ち悪い、
+     を受けて alpha のクロスフェードに統一）。合成フレーム方式ではこの XML は
+     使わないが、古い版のレイアウトが参照しているので alpha のみに直して残す。
+
+     400ms / decelerate_cubic。 -->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@android:interpolator/decelerate_cubic">
+    <alpha
+        android:duration="400"
+        android:fromAlpha="1.0"
+        android:toAlpha="0.0" />
+</set>

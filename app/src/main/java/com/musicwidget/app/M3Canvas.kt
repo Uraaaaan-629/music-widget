@@ -57,23 +57,19 @@ object M3Canvas {
     const val ACTION_TOGGLE = 1
     const val ACTION_NEXT = 2
 
-    /** v3.1.3: 右上の「更新あり」ドット（タップで更新の確認ダイアログ）。 */
+    /** v3.1.3 移植: 右上の「更新あり」ドット（タップで更新の確認ダイアログ）。 */
     const val ACTION_UPDATE = 3
 
-    /** v3.1.3: 更新ありドットの直径（dp）。本人が選んだ案D（約22dp）。 */
+    /** 更新ドットの直径（dp）。 */
     internal const val UPDATE_DOT_DP = 22f
 
     /** ドットの白フチ（dp）。 */
     internal const val UPDATE_DOT_RING_DP = 2f
 
-    /** ドットの色（赤）とフチ（白）。drawable/widget_update_dot.xml と同じ。 */
     internal const val UPDATE_DOT_COLOR = 0xFFFF3B30.toInt()
     internal const val UPDATE_DOT_RING = 0xFFFFFFFF.toInt()
 
-    /**
-     * ドットのタップ範囲の一辺（dp）。
-     * 22dp の丸は指では小さいので、まわりを透明な当たり判定で広げる。
-     */
+    /** ドットのタップ範囲の一辺（dp。22dp の丸は指には小さいので広げる）。 */
     internal const val UPDATE_HIT_DP = 40f
 
     /** 描画に使う入力（プレビューと本番で同じものを作る）。 */
@@ -94,10 +90,12 @@ object M3Canvas {
         val showArtist: Boolean,
         val playing: Boolean,
         val saturation: Float,
-        /**
-         * v3.1.3: 新しい版があるか（ウィジェット右上の赤いドット）。
-         * 本番は [UpdateState.hasUpdate]、プレビューも同じ値を見る。
-         */
+        /** v3.2: 設定の文字色（null = 背景から自動）。 */
+        val inkOverride: Int? = null,
+        /** v3.2: 歌詞（現在の行・次の行）。キャンバスでは曲名の下に1〜2行。 */
+        val lyricNow: String = "",
+        val lyricNext: String = "",
+        /** v3.1.3 移植: 新しい版があるか（右上の赤いドット）。 */
         val updateAvailable: Boolean = false
     ) {
         val isOneRow: Boolean get() = !twoRows || widthDp / heightDp > 2.4f
@@ -241,9 +239,38 @@ object M3Canvas {
             }
         }
         canvas.restore()
-        // v3.1.3: 更新ありのドットは、円・盤の右上に載せる（clip の内側）。
+        // v3.1.3 移植: 更新ありのドットは、円・盤の右上に載せる。
         if (i.updateAvailable) drawUpdateDot(canvas, i, scale)
         return output
+    }
+
+    /**
+     * v3.2-bate3: キャンバスの絵は `fitCenter` で置かれる。実際のセルが設計サイズと
+     * 違うと、絵は縦横同じ倍率で縮み、余った側にレターボックスができる。
+     * 当たり判定の矩形を、セル座標の「左・上・右・下の余白（dp）」に直す。
+     *
+     * セルが設計と同じなら、これまでどおりの値になる。
+     */
+    internal fun hitInsetsDp(
+        hit: Hit,
+        designWidthDp: Float,
+        designHeightDp: Float,
+        cellWidthDp: Float,
+        cellHeightDp: Float
+    ): FloatArray {
+        val dw = designWidthDp.coerceAtLeast(1f)
+        val dh = designHeightDp.coerceAtLeast(1f)
+        val cw = cellWidthDp.coerceAtLeast(1f)
+        val ch = cellHeightDp.coerceAtLeast(1f)
+        val scale = min(cw / dw, ch / dh)
+        val offsetX = (cw - dw * scale) / 2f
+        val offsetY = (ch - dh * scale) / 2f
+        return floatArrayOf(
+            (offsetX + hit.left * scale).coerceAtLeast(0f),
+            (offsetY + hit.top * scale).coerceAtLeast(0f),
+            (cw - (offsetX + hit.right * scale)).coerceAtLeast(0f),
+            (ch - (offsetY + hit.bottom * scale)).coerceAtLeast(0f)
+        )
     }
 
     /** ⏮ ▶ ⏭（＋更新ありドット）の当たり判定（dp）。 */
@@ -260,18 +287,12 @@ object M3Canvas {
     }
 
     /**
-     * v3.1.3: 更新ありドットの中心（dp）。canvas で描くスタイル
-     * （円形 1 / 円形 2 / レコードの 2×2）だけが持つ。
-     *
-     * 円は 45°（右上）の縁から少し内側、レコードは盤の右上の縁。
-     * 22dp の四角の角まで円の内側に収まる距離まで下げるので、clip で
-     * 欠けない。
+     * v3.1.3 移植: 更新ドットの中心（dp）。円・盤の右上の縁から少し内側。
      */
     private fun updateDotCenter(i: Inputs): Pair<Float, Float>? {
         if (i.isOneRow) return null
         val w = i.widthDp
         val h = i.heightDp
-        // 四角の角（半径の√2倍）まで内側に入れる距離。
         val corner = UPDATE_DOT_DP / 2f * 1.4143f
         return when (M3Design.normalize(i.design)) {
             M3Design.CIRCLE, M3Design.CIRCLE_ART -> {
@@ -280,9 +301,6 @@ object M3Canvas {
                 (w / 2f + d * 0.7071f) to (h / 2f - d * 0.7071f)
             }
             M3Design.VINYL -> {
-                // vinylGeometry と同じ盤の中心（w*0.50, h*0.445）と半径（min*0.45）。
-                // レコードは右上（45°）にトーンアームの軸と針があるので、
-                // ドットはアームを避けて盤の右の縁（水平から15°上）に置く。
                 val discR = min(w, h) * 0.45f
                 val d = (discR - corner - 2f).coerceAtLeast(UPDATE_DOT_DP)
                 (w * 0.50f + d * 0.966f) to (h * 0.445f - d * 0.259f)
@@ -291,10 +309,7 @@ object M3Canvas {
         }
     }
 
-    /**
-     * v3.1.3: ドットのタップ範囲（dp）。22dp の丸は指では小さいので、
-     * まわりを [UPDATE_HIT_DP] の四角まで広げる（セルからははみ出さない）。
-     */
+    /** ドットのタップ範囲（dp）。指で押しやすいよう 40dp まで広げる。 */
     internal fun updateDotRect(i: Inputs): RectF? {
         val center = updateDotCenter(i) ?: return null
         val half = maxOf(UPDATE_DOT_DP, UPDATE_HIT_DP) / 2f
@@ -306,7 +321,7 @@ object M3Canvas {
         )
     }
 
-    /** 白い円の上に赤い円を重ねる（フチを2dp見せる。drawable と同じ作り）。 */
+    /** 白い円の上に赤い円を重ねる（drawable/widget_update_dot.xml と同じ）。 */
     private fun drawUpdateDot(canvas: Canvas, i: Inputs, scale: Float) {
         val center = updateDotCenter(i) ?: return
         val cx = center.first * scale
@@ -370,9 +385,33 @@ object M3Canvas {
             "artist" to (g.artist ?: RectF()),
             "play" to g.play,
             "prev" to g.prev,
-            "next" to g.next,
-            "update_dot" to (updateDotRect(i) ?: RectF())
+            "next" to g.next
         )
+    }
+
+    /**
+     * v3.2-bate3: 面のビットマップの解像度。
+     *
+     * 以前は `2f` 固定だったため、2×4（340dp）で長辺 680px の絵を6サイズ分
+     * 作っていた（1枚 1.8MB）。長辺 520px に収め、2倍を上限にする。
+     */
+    internal fun surfaceScale(widthDp: Float, heightDp: Float): Float {
+        val longest = maxOf(widthDp, heightDp).coerceAtLeast(1f)
+        return min(2f, 520f / longest).coerceAtLeast(1f)
+    }
+
+    /** 同じ入力なら作り直さない [surfaceBitmap]（入力ハッシュのキャッシュ）。 */
+    fun surfaceBitmapCached(context: Context, i: Inputs, scale: Float): Bitmap {
+        val key = "S|" + cacheKey(i, scale)
+        synchronized(surfaceCache) { surfaceCache[key]?.let { return it } }
+        val fresh = surfaceBitmap(context, i, scale)
+        synchronized(surfaceCache) { surfaceCache[key] = fresh }
+        return fresh
+    }
+
+    private val surfaceCache = object : LinkedHashMap<String, Bitmap>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean =
+            size > 4
     }
 
     /**
@@ -420,7 +459,8 @@ object M3Canvas {
         append('|').append(System.identityHashCode(i.art))
         append('|').append(i.title).append('|').append(i.artist).append(i.showArtist)
         append('|').append(i.playing).append('|').append(i.saturation).append('|').append(scale)
-        append('|').append(i.updateAvailable)
+        // v3.2: 文字色の強制と歌詞もキャッシュキーに含める。
+        append('|').append(i.inkOverride).append('|').append(i.lyricNow).append('|').append(i.lyricNext)
     }
 
     /**
@@ -450,6 +490,16 @@ object M3Canvas {
             M3Design.CIRCLE_ART -> circleArtGeometry(i, w, h)
             else -> classicGeometry(i, w, h)
         }
+    }
+
+    /**
+     * v3.2-bate3: 曲名（＋アーティスト名）の下、ボタンの上に残っている高さ（dp）。
+     * 歌詞はここが 8dp 以上あるときだけ描かれる（[drawTexts]）。テストと診断用。
+     */
+    internal fun lyricRoomDp(i: Inputs): Float {
+        val g = geometry(i)
+        val top = (g.artist?.bottom ?: g.title.bottom) + 2f
+        return g.play.top - 1f - top
     }
 
     // ---- shared 1-row skeleton -------------------------------------------------
@@ -622,6 +672,11 @@ object M3Canvas {
         val titleH = titleSize * 1.18f
         val artistH = if (showArtistRow) artistSize * 1.30f else 0f
         val blockH = titleH + artistH + (if (showArtistRow) 1f else 0f)
+        // v3.2-bate3: 歌詞（現在の行・次の行）を曲名の下に出すぶんを先に空ける。
+        // 以前はボタンとの間が 0dp になり、drawTexts が歌詞を描かない（room < 8dp）
+        // ため「円形 1 で歌詞が出ない」状態だった。
+        val hasLyrics = i.lyricNow.isNotBlank()
+        val lyricRoom = if (hasLyrics) min(34f, r * 0.44f) else 0f
         // ボタンは円の下縁のすぐ内側。⏮ ⏭ の外側の角が円から切れすぎない大きさ。
         val playD = r * 0.46f
         val skipD = r * 0.34f
@@ -634,8 +689,8 @@ object M3Canvas {
         val next = RectF(play.right + gap, rowCy - skipD / 2f,
             play.right + gap + skipD, rowCy + skipD / 2f)
         val prev = RectF(play.left - gap - skipD, next.top, play.left - gap, next.bottom)
-        // 曲名（＋アーティスト名）はボタン列の真上。
-        val blockBottom = play.top - r * 0.05f
+        // 曲名（＋アーティスト名）はボタン列の真上。歌詞があるときはその分だけ上へ。
+        val blockBottom = play.top - r * 0.05f - lyricRoom
         val title = RectF(
             cx - r * 0.80f, blockBottom - blockH, cx + r * 0.80f, blockBottom - blockH + titleH
         )
@@ -710,13 +765,23 @@ object M3Canvas {
             play.right + gap + skipD, rowCy + skipD / 2f)
         val prev = RectF(play.left - gap - skipD, next.top, play.left - gap, next.bottom)
         // 丸ジャケ。上は外円の上縁から 9%r 空ける（参考画像の「上の隙間確保」）。
-        val artD = 2f * r * CIRCLE_ART_ART_RATIO
-        val artTop = cy - r + r * CIRCLE_ART_TOP_GAP_RATIO
+        // v3.2-bate3: 歌詞を出すときは、丸ジャケを少し小さくして曲名と歌詞の
+        // 場所を作る（160×184 の 2×2 に 57% のままだと、曲名〜▶ の間が
+        // 8dp しか残らず歌詞が描けなかった）。
+        val hasLyrics = i.lyricNow.isNotBlank()
+        val artRatio = if (hasLyrics) 0.48f else CIRCLE_ART_ART_RATIO
+        val topGapRatio = if (hasLyrics) 0.05f else CIRCLE_ART_TOP_GAP_RATIO
+        val artD = 2f * r * artRatio
+        val artTop = cy - r + r * topGapRatio
         val art = RectF(cx - artD / 2f, artTop, cx + artD / 2f, artTop + artD)
         // 曲名とアーティスト名は、リングのすぐ下からボタンの少し上まで。
         val ringOuter = artD / 2f + CIRCLE_ART_RING_GAP_DP + CIRCLE_ART_RING_STROKE_DP
         val blockTop = art.centerY() + ringOuter + 1f
-        val blockBottom = play.top - 1f
+        // v3.2-bate3: 歌詞1〜2行分（約 26dp）を先に空ける。bate2 は曲名・
+        // アーティスト名で埋め切っていたため、余白が 8dp 未満になり歌詞が
+        // 描かれなかった（「円形 2 で歌詞が出ない・行が進まない」）。
+        val lyricRoom = if (hasLyrics) 28f else 0f
+        val blockBottom = (play.top - 1f - lyricRoom).coerceAtLeast(blockTop + 9f)
         val artistSize = if (showArtistRow) (r * 0.105f).coerceIn(8f, 10f) else 0f
         val artistH = if (showArtistRow) artistSize * 1.22f else 0f
         val room = (blockBottom - blockTop - (if (showArtistRow) 1f else 0f) - artistH)
@@ -847,8 +912,11 @@ object M3Canvas {
             play.right + gap + skipD, rowCy + skipD / 2f)
         val prev = RectF(play.left - gap - skipD, next.top, play.left - gap, next.bottom)
         // 曲名ピルはレーベルの下側に重なる位置（ボタンの真上）。
+        // v3.2-bate3: 歌詞（現在の行）をピルとボタンの間に出すぶんを空ける。
+        // v3.2-bate5: 幅に収まらない行を2行に折り返せるよう、少し広げた。
+        val lyricRoom = if (i.lyricNow.isNotBlank()) 22f else 0f
         val pillH = titleSize + 10f
-        val pillBottom = play.top - 2f
+        val pillBottom = play.top - 2f - lyricRoom
         val pillCy = pillBottom - pillH / 2f
         return Geo(
             art = RectF(cx - discR, cy - discR, cx + discR, cy + discR),
@@ -1254,6 +1322,8 @@ object M3Canvas {
 
     /** 背景の上に置く文字の色（明るい面なら濃く、暗い面なら白）。 */
     private fun inkFor(i: Inputs): Int {
+        // v3.2: 設定で「白 / 黒」を選んだら、背景に関係なくそれを使う。
+        i.inkOverride?.let { return it }
         val v = vividOf(i)
         return when (val bg = backdrop(i)) {
             BG_BLUR -> 0xFFFFFFFF.toInt()
@@ -1384,6 +1454,48 @@ object M3Canvas {
             drawEllipsized(c, i.artist, artistPaint, scaled(g.artist!!, s),
                 g.titleAlign == ALIGN_CENTER, lines = 1)
         }
+        // v3.2: 歌詞（現在の行・次の行）。曲名のすぐ下の余白に、ボタンに
+        // 重ならない範囲で描く。入らないサイズ（円形の詰まった2×2など）では
+        // 描かない（文字を潰さない）。
+        if (i.lyricNow.isNotBlank()) {
+            val top = (g.artist?.bottom ?: g.title.bottom) + 2f
+            val bottom = g.play.top - 1f
+            val room = bottom - top
+            if (room >= 8f) {
+                // v3.2-bate5: 幅に収まらない行は、最大2行へ折り返す。
+                // 2行ぶんの高さ（次の行があればその分も）が残るときだけ、
+                // 文字を少し小さくして2行にする。判定はテストできるよう
+                // [lyricSizeAndLines] に切り出している。
+                val (nowSize, lines) = lyricSizeAndLines(
+                    text = i.lyricNow,
+                    width = g.title.width(),
+                    room = room,
+                    maxSize = g.titleSize * 0.86f,
+                    hasNext = i.lyricNext.isNotBlank()
+                )
+                val nowHeight = nowSize * 1.2f * lines
+                val nowRect = RectF(g.title.left, top, g.title.right, top + nowHeight)
+                val nowPaint = textPaint(nowSize * s, withAlpha(color, 0xEE), medium = true)
+                drawEllipsized(
+                    c, i.lyricNow, nowPaint, scaled(nowRect, s),
+                    g.titleAlign == ALIGN_CENTER, lines = lines
+                )
+                // v3.2-bate3: 2行目は「実際に必要な高さ」で判定する。
+                val nextSize = (nowSize * 0.82f).coerceAtLeast(6.5f)
+                if (i.lyricNext.isNotBlank() &&
+                    room >= nowHeight + 1f + nextSize * 1.2f
+                ) {
+                    val nextRect = RectF(
+                        g.title.left, nowRect.bottom + 1f, g.title.right,
+                        nowRect.bottom + 1f + nextSize * 1.2f
+                    )
+                    drawEllipsized(
+                        c, i.lyricNext, textPaint(nextSize * s, withAlpha(color, 0x99), medium = false),
+                        scaled(nextRect, s), g.titleAlign == ALIGN_CENTER, lines = 1
+                    )
+                }
+            }
+        }
     }
 
     private fun textPaint(size: Float, color: Int, medium: Boolean): Paint =
@@ -1392,6 +1504,37 @@ object M3Canvas {
             textSize = size.coerceAtLeast(1f)
             typeface = Typeface.create(if (medium) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
         }
+
+    /**
+     * v3.2-bate5: 現在の歌詞を何行で、どの大きさで描くか。
+     *
+     * 1行で幅に収まるなら、これまでどおり1行（大きさは高さから逆算）。
+     * 収まらないときは、2行ぶん（次の行があればその分も）の高さが残って
+     * いる場合だけ、文字を小さくして最大2行へ折り返す。
+     *
+     * @return (文字サイズ, 行数 1 or 2)
+     */
+    internal fun lyricSizeAndLines(
+        text: String,
+        width: Float,
+        room: Float,
+        maxSize: Float,
+        hasNext: Boolean
+    ): Pair<Float, Int> {
+        var size = (room / 1.30f).coerceIn(7.5f, maxSize)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = size
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        if (text.isBlank() || width <= 1f || paint.measureText(text) <= width) {
+            return size to 1
+        }
+        val nextRoom = if (hasNext) 0.82f * 1.2f + 1f else 0f
+        val maxByHeight = (room - nextRoom) / (1.2f * 2f)
+        if (maxByHeight < 7f) return size to 1
+        size = minOf(size, maxByHeight).coerceIn(7f, maxSize)
+        return size to 2
+    }
 
     /**
      * 曲名を [lines] 行に収めて描く。v3.1-beta4: 複数行のときは1行目で
@@ -1605,6 +1748,32 @@ object M3Canvas {
         val shadow = textPaint(geo.titleSize, 0x73000000, medium = true)
         c.drawText(shown, cx - textW / 2f + 0.5f, baseline + maxOf(0.8f, discD * 0.006f), shadow)
         c.drawText(shown, cx - textW / 2f, baseline, titlePaint)
+
+        // v3.2-bate3: レコードでも歌詞（現在の行）を出す。曲名ピルと
+        // ボタンの間に、読める大きさで。入らないときは描かない。
+        // v3.2-bate5: 幅に収まらない行は、最大2行へ折り返す。
+        if (i.lyricNow.isNotBlank()) {
+            var lyricSize = (geo.titleSize * 0.72f).coerceIn(8.5f, 11.5f)
+            val lyricRect = RectF(
+                geo.title.left + 8f, geo.title.bottom + 2f,
+                geo.title.right - 8f, geo.play.top - 1f
+            )
+            if (lyricRect.height() >= 8f) {
+                var lines = 1
+                val needsWrap = textPaint(lyricSize, 0xF2FFFFFF.toInt(), medium = true)
+                    .measureText(i.lyricNow) > lyricRect.width()
+                if (needsWrap && lyricRect.height() >= 1.16f * 2f * 7.5f) {
+                    lyricSize = minOf(lyricSize, lyricRect.height() / (1.16f * 2f))
+                        .coerceIn(7.5f, lyricSize)
+                    lines = 2
+                }
+                drawEllipsized(
+                    c, i.lyricNow,
+                    textPaint(lyricSize, 0xF2FFFFFF.toInt(), medium = true),
+                    lyricRect, center = true, lines = lines
+                )
+            }
+        }
 
         // ---- 操作ボタン ----
         // ▶ は白基調（既存どおり大きめ）。

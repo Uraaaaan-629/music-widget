@@ -12,9 +12,7 @@
     <color name="off">#F04438</color>
     <color name="widget_text">#FFFFFFFF</color>
 
-    <!-- v3.1.4: 強制アップデート中の案内カード（One UI / M3 共通）。
-         アプリのアイコンと同じモノトーン（#1C1F24 × #EEF2F5）に、
-         アクセントの淡いブルーだけを足す。 -->
+    <!-- v3.1.4 移植: 強制アップデート中の案内カード。 -->
     <color name="widget_lock_bg">#F21C1F24</color>
     <color name="widget_lock_stroke">#33FFFFFF</color>
     <color name="widget_lock_text">#FFEEF2F5</color>

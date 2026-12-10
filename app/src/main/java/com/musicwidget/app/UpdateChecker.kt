@@ -55,9 +55,15 @@ object UpdateChecker {
      * v3.1.3: GitHub のユーザー名が変わった（旧: `-629` 付きの名前）ので、
      * 問い合わせ先も新しいオーナー名 `Uraaaaan` に合わせる（旧URLは
      * リダイレクトされるが、リダイレクトに頼らず直接の宛先にしておく）。
+     *
+     * v3.2-bate14: 公開用のリポジトリ `Uraaaaan/music-widget` に統一した。
+     * 更新確認・最新リリースの取得・ダイアログのリンク先は、すべてこの1か所から
+     * 組み立てる（旧リポジトリ名は実行コードのどこにも残さない）。
      */
     const val REPO = "Uraaaaan/music-widget"
     const val API_URL = "https://api.github.com/repos/$REPO/releases/latest"
+    /** リリース一覧（`html_url` が空のときの落とし先）。 */
+    const val RELEASES_URL = "https://github.com/$REPO/releases"
     const val USER_AGENT = "MusicWidget-Android"
 
     private const val TIMEOUT_MS = 4_000
@@ -96,7 +102,11 @@ object UpdateChecker {
                 Log.i(TAG, "latest release HTTP ${connection.responseCode}")
                 null
             } else {
-                connection.inputStream.bufferedReader().use { it.readText() }
+                // v3.2: 応答の大きさに上限を設ける（巨大なJSONでメモリを
+                // 使い切らない）。
+                connection.inputStream.bufferedReader().use {
+                    SafeInput.readLimited(it, SafeInput.MAX_RELEASE_CHARS)
+                }
             }
         } finally {
             connection.disconnect()
@@ -123,18 +133,27 @@ object UpdateChecker {
         val version = tag.removePrefix("v").removePrefix("V").trim()
         if (version.isEmpty() || !isNewer(version, currentVersion)) return null
 
-        val body = root.optString("body").trim()
+        // v3.2: リリースノートは画面・通知に載せる長さに切る（外部入力の
+        // 長さ上限）。制御タグ（[必須] など）は先頭付近に書かれるので、
+        // 切る前に読む。[min_sdk] は切ったあとでは見つからないことがあるため
+        // 判定用の本文は上限まで広げて使う。
+        val body = root.optString("body").trim().take(SafeInput.MAX_RELEASE_BODY_CHARS)
         // v3.1.4: [min_sdk: N] は「この版が動く最低の Android」。端末がそれより
         // 古ければ、この版は非対応として **何もしない**（通知・赤ドット・強制ロックの
         // どれも出さない）。新しい版があること自体を知らせない。
         if (!supportedOn(minSdk(body), deviceSdk)) return null
 
-        val html = root.optString("html_url").trim()
+        // v3.2: 外部URLは無条件に開かない。https の github.com だけを許し、
+        // それ以外（別ホスト・平文・userinfo 付き）はリリース一覧へ落とす。
+        val html = SafeInput.safeHttpsUrl(
+            root.optString("html_url"),
+            setOf("github.com", "www.github.com")
+        ) ?: RELEASES_URL
         return UpdateInfo(
             tagName = tag,
             versionName = version,
             body = body,
-            htmlUrl = html.ifEmpty { "https://github.com/$REPO/releases" }
+            htmlUrl = html
         )
     }
 
@@ -202,29 +221,104 @@ object UpdateChecker {
         .joinToString("\n") { line -> line.replace(Regex("[ \\t]{2,}"), " ").trim() }
 
     /**
-     * セマンティックバージョンの数値比較（`v` は外す）。
+     * v3.2-bate14: セマンティックバージョニング（プレリリース付き）の比較。
      *
-     * `3.1.10` > `3.1.9`、`3.2` > `3.1.2`、`3.1.2` = `3.1.2`。
-     * 足りない桁は 0 として比べる（`3.2` と `3.2.0` は同じ）。
+     * `v` は外す。`-` の後ろはプレリリース（`3.2-bate13` の `bate13`、
+     * `3.2.0-beta.2` の `beta.2`）、`+` の後ろはビルド情報として無視する。
+     *
+     *  - コア（major.minor.patch）は数値で比べる。足りない桁は 0。
+     *    例: `3.2` と `3.2.0` は同じ、`3.10.0` > `3.9.9`。
+     *  - コアが同じなら、**プレリリースが付いていないほうが新しい**。
+     *    例: `3.2.0` > `3.2-bate13`（セマンティックバージョニングの規則）。
+     *  - どちらにもプレリリースがあるときは、識別子を左から比べる。
+     *    数字だけの識別子は数値で（`bate9` < `bate10`）、数字と文字が混ざる
+     *    識別子は数字の並びを数値として比べる（`bate14` > `bate13`）。
+     *
+     * `bate` はこのアプリのベータ版の表記（`3.2-bate13` など）。`beta` と
+     * 同じように扱う。
      */
     internal fun isNewer(remote: String, current: String): Boolean {
-        val a = versionParts(remote)
-        if (a.isEmpty()) return false
-        val b = versionParts(current)
-        val size = maxOf(a.size, b.size)
-        for (index in 0 until size) {
-            val x = a.getOrElse(index) { 0 }
-            val y = b.getOrElse(index) { 0 }
+        val a = parseVersion(remote) ?: return false
+        val b = parseVersion(current) ?: return false
+        // 1) コア（major.minor.patch）を数値で比べる。
+        for (index in 0 until maxOf(a.core.size, b.core.size)) {
+            val x = a.core.getOrElse(index) { 0 }
+            val y = b.core.getOrElse(index) { 0 }
             if (x != y) return x > y
+        }
+        // 2) コアが同じ: プレリリース無しのほうが新しい。
+        if (a.pre.isEmpty() && b.pre.isEmpty()) return false
+        if (a.pre.isEmpty()) return true
+        if (b.pre.isEmpty()) return false
+        // 3) どちらもプレリリース: 識別子を左から比べる。
+        for (index in 0 until maxOf(a.pre.size, b.pre.size)) {
+            val x = a.pre.getOrNull(index) ?: return false // 短いほうが古い
+            val y = b.pre.getOrNull(index) ?: return true
+            val diff = compareIdentifier(x, y)
+            if (diff != 0) return diff > 0
         }
         return false
     }
 
-    /** `v3.1.2` → `[3, 1, 2]`。数字だけを取り出して桁ごとに比べる。 */
-    internal fun versionParts(version: String): List<Int> {
-        val text = version.trim().removePrefix("v").removePrefix("V")
-        return Regex("\\d+").findAll(text).mapNotNull { it.value.toIntOrNull() }.toList()
+    /** バージョン文字列の分解結果。 */
+    internal data class ParsedVersion(
+        /** major.minor.patch（足りない桁は 0 で埋める）。 */
+        val core: List<Int>,
+        /** プレリリースの識別子（`3.2-bate13` → `["bate13"]`）。無ければ空。 */
+        val pre: List<String>
+    )
+
+    /**
+     * v3.2-bate14: バージョン文字列を [ParsedVersion] に分解する。
+     * 数字が1つも無ければ null。
+     */
+    internal fun parseVersion(version: String): ParsedVersion? {
+        var text = version.trim().removePrefix("v").removePrefix("V").trim()
+        if (text.isEmpty()) return null
+        // ビルド情報（+ 以降）は比べない。
+        text = text.substringBefore('+').trim()
+        // 最初の `-` から後ろがプレリリース。`3.2-bate13` の `bate13`。
+        val coreText = text.substringBefore('-').trim()
+        val preText = if (text.contains('-')) text.substringAfter('-').trim() else ""
+        val core = coreText.split('.')
+            .map { part -> Regex("\\d+").find(part)?.value?.toIntOrNull() ?: 0 }
+            .toMutableList()
+        while (core.size < 3) core.add(0)
+        val pre = if (preText.isEmpty()) emptyList()
+        else preText.split('.', '_', ' ').filter { it.isNotBlank() }
+        if (core.all { it == 0 } && pre.isEmpty()) return null
+        return ParsedVersion(core, pre)
     }
+
+    /**
+     * プレリリースの識別子どうしを比べる（負: x が古い、0: 同じ、正: x が新しい）。
+     *
+     * セマンティックバージョニングでは「数字だけの識別子 < 文字を含む識別子」。
+     * 文字を含むものは、数字の並びを数値として比べる（`bate14` > `bate13`）。
+     */
+    private fun compareIdentifier(x: String, y: String): Int {
+        val xNum = x.toIntOrNull()
+        val yNum = y.toIntOrNull()
+        if (xNum != null && yNum != null) return xNum.compareTo(yNum)
+        if (xNum != null) return -1
+        if (yNum != null) return 1
+        // 数字と文字の並びに分けて、左から比べる。
+        val ax = Regex("\\d+|\\D+").findAll(x).map { it.value }.toList()
+        val ay = Regex("\\d+|\\D+").findAll(y).map { it.value }.toList()
+        for (index in 0 until minOf(ax.size, ay.size)) {
+            val p = ax[index]
+            val q = ay[index]
+            val pn = p.toIntOrNull()
+            val qn = q.toIntOrNull()
+            val diff = if (pn != null && qn != null) pn.compareTo(qn)
+            else p.compareTo(q, ignoreCase = true)
+            if (diff != 0) return diff
+        }
+        return ax.size.compareTo(ay.size)
+    }
+
+    /** `v3.1.2` → `[3, 1, 2]`。数字だけを取り出して桁ごとに比べる（旧API・テスト互換）。 */
+    internal fun versionParts(version: String): List<Int> = parseVersion(version)?.core ?: emptyList()
 
     /**
      * ダイアログに出すリリースノートの概要。
@@ -241,7 +335,8 @@ object UpdateChecker {
             .map { line ->
                 line.replace(Regex("^#+\\s*"), "")
                     .replace(Regex("^[-*+]\\s+"), "・")
-                    .replace("**", "")
+                    // v3.2: `**太字**` はダイアログ側で太字にするため、
+                    // ここでは落とさない（HTMLとしては解釈しない）。
                     .replace("__", "")
                     .replace("`", "")
             }

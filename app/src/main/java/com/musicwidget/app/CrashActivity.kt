@@ -54,9 +54,12 @@ class CrashActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // まず画面を出す。中身の読み込みで落ちても白い画面は残るように。
-        body = intent?.getStringExtra(EXTRA_TEXT)
+        // v3.2: 外部入力（Intent Extra と保存ファイル）は長さに上限を設けて
+        // 画面に出す（異常に大きいテキストで固まらない）。
+        body = (intent?.getStringExtra(EXTRA_TEXT)
             ?: CrashStore.read(this)
-            ?: "エラー内容を読み取れませんでした。"
+            ?: "エラー内容を読み取れませんでした。")
+            .take(SafeInput.MAX_CRASH_CHARS)
         CrashStore.markSeen(this)
         val shown = CrashStore.body(body)
         body = shown
@@ -96,14 +99,23 @@ class CrashActivity : Activity() {
             setText("下がエラーの内容です。「エラーをコピー」を押して、そのまま Pickle に送ってくれたら原因が分かります。")
             setTextColor(Color.rgb(0x5A, 0x5F, 0x67))
             textSize = 13f
-            setPadding(0, dp(6), 0, dp(12))
+            setPadding(0, dp(6), 0, dp(8))
+        })
+
+        // v3.2-bate15: 診断情報の削除は「設定 > その他 > リセット」へ移した
+        // （エラー画面は、起きたことを伝えてコピーするだけの3ボタンに戻す）。
+        root.addView(TextView(this).apply {
+            setText("この内容は端末内に保存されています。消したいときは「設定 > その他 > リセット」の「エラーログを削除」から削除できます。")
+            setTextColor(Color.rgb(0x5A, 0x5F, 0x67))
+            textSize = 12f
+            setPadding(0, 0, 0, dp(10))
         })
 
         val scroller = ScrollView(this).apply {
             setBackgroundColor(Color.rgb(0xF4, 0xF5, 0xF7))
             setPadding(dp(10), dp(10), dp(10), dp(10))
         }
-        val logView = TextView(this).apply {
+        val logText = TextView(this).apply {
             setText(bodyText)
             setTextColor(Color.rgb(0x1B, 0x1B, 0x1F))
             textSize = 11.5f
@@ -112,7 +124,7 @@ class CrashActivity : Activity() {
             movementMethod = ScrollingMovementMethod()
         }
         scroller.addView(
-            logView,
+            logText,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
         root.addView(
@@ -120,10 +132,12 @@ class CrashActivity : Activity() {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         )
 
+        // v3.2-bate15: 元の3ボタン（コピー / 開き直す / 閉じる）に戻した。
+        // 「診断情報を削除」は「設定 > その他 > リセット」へ移動。
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(10), 0, 0)
         }
 
         val copy = Button(this).apply {
@@ -155,7 +169,6 @@ class CrashActivity : Activity() {
             close,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
-
         root.addView(buttons)
         return root
     }

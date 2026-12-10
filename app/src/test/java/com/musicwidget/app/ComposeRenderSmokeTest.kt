@@ -34,7 +34,9 @@ import java.io.FileOutputStream
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class ComposeRenderSmokeTest {
 
-    private val dir = File("build/reports/compose-render").apply { mkdirs() }
+    private val dir = File(
+        System.getProperty("widget.render.out") ?: "build/reports/compose-render"
+    ).apply { mkdirs() }
 
     @Test
     fun theUpdateDialogComposesAndShowsTheChangeList() {
@@ -48,7 +50,9 @@ class ComposeRenderSmokeTest {
                 UpdateNoticeDialog()
             }
         }
-        shadowOf(Looper.getMainLooper()).idle()
+        // v3.2-bate8: 全体のテストを続けて走らせると、LaunchedEffect の
+        // 再コンポーズが1回の idle で終わらないことがある（ダイアログが出ない）。
+        repeat(3) { shadowOf(Looper.getMainLooper()).idle() }
 
         // Compose は TextView を作らず、AlertDialog は別ウィンドウに出る。
         // Robolectric の最新ダイアログの decorView を実寸で描く。
@@ -71,7 +75,8 @@ class ComposeRenderSmokeTest {
             "misc" to Route.MISC,
             "privacy" to Route.PRIVACY,
             "updates" to Route.UPDATES,
-            "usage" to Route.USAGE
+            "usage" to Route.USAGE,
+            "players" to Route.PLAYERS
         )
         for ((name, route) in screens) {
             // 画面ごとに新しい Activity を作る（前の内容が残らないように）。
@@ -112,7 +117,7 @@ class ComposeRenderSmokeTest {
                 SettingsSheet(state)
             }
         }
-        shadowOf(Looper.getMainLooper()).idle()
+        repeat(3) { shadowOf(Looper.getMainLooper()).idle() }
         val dialog = ShadowDialog.getLatestDialog()
         assertNotNull("シートが出ていない", dialog)
         val decor = dialog!!.window!!.decorView
@@ -124,6 +129,156 @@ class ComposeRenderSmokeTest {
         decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
         shadowOf(Looper.getMainLooper()).idle()
         drawTo(decor, "settings-sheet.png")
+    }
+
+    /** v3.2: 「更新があります」を押したときに出る更新ポップアップ（太字対応）。 */
+    @Test
+    fun theUpdateAvailableDialogFitsWithBold() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        activity.setContent {
+            WidgetAppTheme(themeVersion = 0) {
+                UpdateAvailableDialog(
+                    update = UpdateInfo(
+                        "v3.2",
+                        "3.2",
+                        "【必須】\n・**One UI 2×3・2×4 の歌詞**を現在行だけに\n・**at Music の Doze 集計**を改善",
+                        UpdateChecker.RELEASES_URL
+                    ),
+                    currentVersion = "3.1.4",
+                    onDismiss = {}
+                )
+            }
+        }
+        repeat(3) { shadowOf(Looper.getMainLooper()).idle() }
+        val dialog = ShadowDialog.getLatestDialog()
+        assertNotNull("更新ダイアログが出ていない", dialog)
+        val decor = dialog!!.window!!.decorView
+        val dm = activity.resources.displayMetrics
+        decor.measure(
+            View.MeasureSpec.makeMeasureSpec(dm.widthPixels, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(dm.heightPixels, View.MeasureSpec.AT_MOST)
+        )
+        decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
+        shadowOf(Looper.getMainLooper()).idle()
+        drawTo(decor, "update-available-dialog.png")
+    }
+
+    /**
+     * v3.2: 文字色・切り替え・ぼかし具合・歌詞の設定が、実際にどう並ぶか。
+     * 「項目ごちゃついてるのいや」に合わせて、歌詞の取得元は ON のときだけ出す。
+     */
+    @Test
+    fun theV32B5SettingsCardsFit() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        WidgetPrefs.reset(activity)
+        WidgetPrefs.setShowLyrics(activity, true)
+        WidgetPrefs.setTextInk(activity, WidgetPrefs.INK_WHITE)
+        WidgetPrefs.setFadeEnabled(activity, true)
+        val state = AppState(activity)
+        state.expandedCards = setOf("text", "transition", "lyrics")
+        state.setSize(4)
+        renderMain(activity, state, "v32b5-settings-cards.png")
+    }
+
+    /** v3.2: One UI の背景カード（濃さ・彩度・ぼかし具合）。 */
+    @Test
+    fun theV32BackgroundSettingsFit() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        WidgetPrefs.reset(activity)
+        WidgetPrefs.setBgMode(activity, WidgetPrefs.BG_ALBUM)
+        WidgetPrefs.setAlphaPercent(activity, 100)
+        WidgetPrefs.setBlurPercent(activity, 40)
+        val state = AppState(activity)
+        state.expandedCards = setOf("bg")
+        state.setSize(4)
+        renderMain(activity, state, "v32-settings-background-blur.png")
+    }
+
+    /**
+     * v3.2-bate2: 歌詞の「タイミング微調整」スライダーが、取得元の下にどう並ぶか。
+     * −0.5 秒にしておき、値の表示とスライダーの位置を実寸で確かめる。
+     */
+    @Test
+    fun theV32B2LyricOffsetSliderFits() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        WidgetPrefs.reset(activity)
+        WidgetPrefs.setShowLyrics(activity, true)
+        WidgetPrefs.setLyricOffsetTenths(activity, -5)
+        WidgetPrefs.setFadeEnabled(activity, true)
+        val state = AppState(activity)
+        state.expandedCards = setOf("lyrics")
+        state.setSize(4)
+        renderMain(activity, state, "v32b5-settings-lyric-offset.png")
+    }
+
+    /**
+     * v3.2-bate4: 対応アプリの並び。オンにしている2つが上に、残りは
+     * アルファベット順（最後に五十音のボカコレ）で並ぶこと。
+     */
+    @Test
+    fun thePlayersScreenPutsTheEnabledAppsFirst() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        WidgetPrefs.reset(activity)
+        for (pkg in NowPlaying.SUPPORTED_PACKAGES) {
+            WidgetPrefs.setPlayerEnabled(
+                activity, pkg,
+                pkg == NowPlaying.APPLE_MUSIC_PACKAGE || pkg == NowPlaying.BOKACOLLE_PACKAGE
+            )
+        }
+        val state = AppState(activity)
+        val view = androidx.compose.ui.platform.ComposeView(activity)
+        view.setContent {
+            WidgetAppTheme(themeVersion = 0) {
+                Surface(Modifier.fillMaxSize()) {
+                    SettingsScreen(state, Route.PLAYERS)
+                }
+            }
+        }
+        activity.setContentView(view)
+        shadowOf(Looper.getMainLooper()).idle()
+        val decor = activity.window.decorView
+        decor.measure(
+            View.MeasureSpec.makeMeasureSpec(
+                activity.resources.displayMetrics.widthPixels, View.MeasureSpec.EXACTLY
+            ),
+            View.MeasureSpec.makeMeasureSpec(
+                activity.resources.displayMetrics.heightPixels, View.MeasureSpec.EXACTLY
+            )
+        )
+        decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
+        shadowOf(Looper.getMainLooper()).idle()
+        drawTo(decor, "settings-players-order.png")
+    }
+
+    private fun renderMain(activity: MainActivity, state: AppState, name: String) {
+        val view = androidx.compose.ui.platform.ComposeView(activity)
+        view.setContent {
+            WidgetAppTheme(themeVersion = 0) {
+                Surface(Modifier.fillMaxSize()) {
+                    MainScreen(state)
+                }
+            }
+        }
+        activity.setContentView(view)
+        shadowOf(Looper.getMainLooper()).idle()
+        val decor = activity.window.decorView
+        val dm = activity.resources.displayMetrics
+        // 設定カードは画面より長いので、スクロールした中身まで見えるよう
+        // 縦に長く測って1枚に収める（プレビュー確認用）。
+        decor.measure(
+            View.MeasureSpec.makeMeasureSpec(dm.widthPixels, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(
+                (dm.heightPixels * 1.55f).toInt(), View.MeasureSpec.EXACTLY
+            )
+        )
+        decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
+        shadowOf(Looper.getMainLooper()).idle()
+        drawTo(decor, name)
     }
 
     private fun drawTo(view: View, name: String) {

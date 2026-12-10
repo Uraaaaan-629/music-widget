@@ -7,8 +7,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * v3.1.3: ウィジェットの「更新あり」ドットのための保存と定期チェック。
  *
- * 本人は普段アプリ本体を開かないので、最新版があることをウィジェット側で
- * 知らせる。アプリ起動時に1回だけだった [UpdateChecker] の確認を、
+ * 更新確認先は [UpdateChecker.REPO]（v3.2-bate14 からは公開用の
+ * `Uraaaaan/music-widget`）。リリースがまだ無い・読めないときは GitHub API が
+ * 404 を返すので、[UpdateChecker] が静かに「更新なし」として扱う（クラッシュしない）。アプリ起動時に1回だけだった [UpdateChecker] の確認を、
  * **曲の切り替わり・再生状態の変化・ウィジェットの更新のついで** にも
  * 裏のスレッドで回す（前回から6〜12時間以上経っているときだけ）。
  *
@@ -57,7 +58,7 @@ object UpdateState {
         val version = store.getString(KEY_VERSION, null)?.takeIf { it.isNotBlank() } ?: return null
         val tag = store.getString(KEY_TAG, null)?.takeIf { it.isNotBlank() } ?: "v$version"
         val url = store.getString(KEY_URL, null)?.takeIf { it.isNotBlank() }
-            ?: "https://github.com/${UpdateChecker.REPO}/releases"
+            ?: UpdateChecker.RELEASES_URL
         return UpdateInfo(
             tagName = tag,
             versionName = version,

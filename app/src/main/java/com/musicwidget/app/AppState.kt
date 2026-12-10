@@ -18,18 +18,35 @@ import androidx.compose.runtime.setValue
 enum class Route(val depth: Int) {
     MAIN(0),
     THEME(1),
-    PREPARE(1),
     PLAYERS(1),
-    USAGE(1),
 
-    /** v3.1.1: 親項目「その他」（リセット・プライバシーポリシー・更新履歴）。 */
+    /** v3.2-bate13: 設定直下の「at Music」（集計の ON / OFF）。 */
+    AT_MUSIC(1),
+
+    /**
+     * v3.1.1: 親項目「その他」。
+     *
+     * v3.2-bate10: 設定タブ直下にあった「準備」「使い方」「リセット」を、すべて
+     * この中へ移した（本人の指定）。設定タブ直下は「対応アプリ → アプリテーマ →
+     * バグ報告・お問い合わせ → その他」の4項目だけになる。
+     */
     MISC(1),
 
-    /** v3.1.1: 「その他」の子項目。戻ると MISC へ戻る。 */
+    /** 「その他」の子項目。戻ると MISC へ戻る（1つ深い段なので奥から手前へ動く）。 */
+    PREPARE(2),
+    USAGE(2),
+    RESET(2),
     PRIVACY(2),
-    UPDATES(2),
-    RESET(2)
+    UPDATES(2)
 }
+
+/**
+ * v3.2-bate6: 下部バーの3タブ。
+ *  - DESIGN    : ウィジェットのデザイン（プレビュー＋設定カード）
+ *  - MUSIC_NOW : 今月・過去の月・年間まとめの再生集計
+ *  - SETTINGS  : アプリテーマ・準備・対応アプリ・使い方・サポート・その他
+ */
+enum class MainTab { DESIGN, MUSIC_NOW, SETTINGS }
 
 /**
  * v2.2-beta: 画面の状態と、これまで MainActivity が持っていた操作をまとめたもの。
@@ -42,6 +59,20 @@ class AppState(val activity: MainActivity) {
 
     var route by mutableStateOf(Route.MAIN)
         private set
+
+    /** v3.2-bate6: 下部バーの選択中タブ（メイン画面だけ）。 */
+    var tab by mutableStateOf(MainTab.DESIGN)
+        private set
+
+    /** v3.2-bate6: Music Now で見ている期間（今月 / 過去の月 / 年間まとめ）。 */
+    var musicNowPeriod by mutableStateOf<MusicNowRepository.Period>(
+        MusicNowRepository.currentPeriod()
+    )
+        private set
+
+    /** v3.2-bate10: 戻る先の履歴（「その他」の子項目から親へ戻るため）。 */
+    private val history = ArrayDeque<Route>()
+
     var sheetOpen by mutableStateOf(false)
     var style by mutableStateOf(WidgetUpdater.Style.ONE_UI)
         private set
@@ -54,6 +85,9 @@ class AppState(val activity: MainActivity) {
 
     /** v2.1-beta5: 彩度スライダーを動かしている間の値（0..300）。 */
     var liveSaturationPercent by mutableStateOf<Int?>(null)
+
+    /** v3.2: ぼかし具合スライダーを動かしている間の値（0..100）。 */
+    var liveBlurPercent by mutableStateOf<Int?>(null)
     var granted by mutableStateOf(false)
         private set
     var themeVersion by mutableIntStateOf(0)
@@ -61,57 +95,64 @@ class AppState(val activity: MainActivity) {
 
     // ------------------------------------------------------- 最新版チェック --
 
-    /** v3.1.2: 見つかった新しい版（無ければ null）。 */
+    /** v3.1.2 移植: 見つかった新しい版（無ければ null）。 */
     var update by mutableStateOf<UpdateInfo?>(null)
         private set
 
-    /** 直近の確認が「通信できなかった」で終わったか（新しい版が無いこととは別）。 */
+    /** v3.2: プレビュー・テスト用に「見つかった新しい版」を差し替える。 */
+    internal fun setUpdateForPreview(info: UpdateInfo?) {
+        update = info
+    }
+
+    /** 直近の確認が「通信できなかった」で終わったか。 */
     var updateCheckFailed by mutableStateOf(false)
         private set
 
-    /** 確認中（チップやダイアログの文言用）。 */
+    /** 確認中。 */
     var updateChecking by mutableStateOf(false)
         private set
 
-    /**
-     * v3.1.4: 強制アップデートの対象（リリースノートの `[必須]` / `[min: ...]`）。
-     * null なら従来どおりの任意の更新。起動時に保存値から、確認が終わったら
-     * その結果から入れ直す。画面はこれが入っている間、キャンセルできない
-     * ダイアログを出し続ける（[AppRoot] の [ForcedUpdateDialog]）。
-     */
+    /** v3.1.4 移植: 強制アップデートの対象（`[必須]` / `[min: ...]`）。 */
     var forcedUpdate by mutableStateOf<UpdateInfo?>(null)
         private set
 
-    /**
-     * v3.1.4: 設定の「バグ報告・お問い合わせ」。Google フォームをブラウザで開く
-     * （バージョンと端末名だけを事前入力。送るかどうかはフォーム側で決められる）。
-     */
-    fun openInquiry() {
-        SupportForm.open(activity)
-    }
-
-    /**
-     * v3.1.3: ウィジェットの「更新あり」ドットから開かれたときの合図。
-     * メイン画面が一度読んだら [consumeUpdateDialogRequest] で false に戻す。
-     */
+    /** v3.1.3 移植: 更新ドットから開かれたときの合図。 */
     var openUpdateOnLaunch by mutableStateOf(false)
         private set
+
+    /** v3.1.2 移植: 右上のバージョンから開くダイアログ。 */
+    var showUpdateDialog by mutableStateOf(false)
+        private set
+    var showVersionDialog by mutableStateOf(false)
+        private set
+
+    /** バージョン（または「更新があります」）をタップしたとき。 */
+    fun openVersionInfo() {
+        if (update != null) showUpdateDialog = true else showVersionDialog = true
+    }
+
+    fun closeUpdateDialog() {
+        showUpdateDialog = false
+        showVersionDialog = false
+    }
+
+    /** バージョン確認ダイアログから、更新のお知らせへ切り替える。 */
+    fun showAvailableUpdate() {
+        showVersionDialog = false
+        showUpdateDialog = update != null
+    }
 
     fun consumeUpdateDialogRequest() {
         openUpdateOnLaunch = false
     }
 
-    /** 起動時の自動確認は1プロセス1回だけ。 */
     private var updateCheckStarted = false
-
     private val updateCheckHandler = Handler(Looper.getMainLooper())
 
     /**
-     * v3.1.2: 最新版を裏のスレッドで調べる。
-     *
-     * v3.1.3: 結果は [UpdateState] に保存するので、ウィジェットのドットと
-     * 画面のチップが同じ保存値を見る（どちらから確認しても揃う）。
-     * 失敗しても画面は止めず、[updateCheckFailed] に残して文言だけ変える。
+     * v3.1.2 移植: 最新版を裏のスレッドで調べる。結果は [UpdateState] に保存し、
+     * ウィジェットのドットと画面のチップが同じ保存値を見る。
+     * β版のリポジトリは PRIVATE なので、404 は静かに「更新なし」になる。
      */
     fun checkForUpdates() {
         if (updateChecking) return
@@ -128,6 +169,8 @@ class AppState(val activity: MainActivity) {
                 updateCheckFailed = result.failed
                 updateChecking = false
                 // ドットの有無（＝ウィジェットの絵）が変わったかもしれない。
+                // プレビューも読み直すため revision を進める。
+                revision++
                 scheduleWidgetUpdate()
             }
         }, "update-check").apply { isDaemon = true }.start()
@@ -142,7 +185,7 @@ class AppState(val activity: MainActivity) {
      * 見ていた場所のままになる。
      */
     val mainScroll = androidx.compose.foundation.ScrollState(0)
-    var expandedCards by mutableStateOf(setOf("bg"))
+    var expandedCards by mutableStateOf(setOf("design"))
 
     /** メイン画面のカードを開け閉めする（"bg" / "glass" / "text" / M3 の各カード）。 */
     fun toggleCard(key: String) {
@@ -151,17 +194,42 @@ class AppState(val activity: MainActivity) {
 
     // ------------------------------------------------------------ 画面遷移 --
 
+    /**
+     * v3.2-bate10: 画面を開く。戻ったときの戻り先を覚えておくので、
+     * 「その他 → リセット」のように2段目から戻ると、まず「その他」へ戻る。
+     */
     fun open(route: Route) {
+        if (route == this.route) return
+        history.addLast(this.route)
         this.route = route
     }
 
-    fun back() {
-        // v3.1.1: 「その他」の子項目からは、まず親（MISC）へ戻る。
-        route = when (route) {
-            Route.MAIN -> Route.MAIN
-            Route.PRIVACY, Route.UPDATES, Route.RESET -> Route.MISC
-            else -> Route.MAIN
+    /** v3.2-bate6: 下部バーのタブを選ぶ。設定の詳細を開いていればメインへ戻す。 */
+    fun selectTab(next: MainTab) {
+        if (tab == next && route == Route.MAIN) return
+        // v3.2-bate15: デザイン画面のアコーディオン（デザイン / 形 / 表示 /
+        // アニメーション）は、別のタブへ移ったら閉じる。AppState は Activity と
+        // 同じ生き物なので、そのままだと at Music や設定から戻ったときに
+        // 開きっぱなしになる。閉じておけば、戻ったときは閉じた状態から始まる。
+        if (tab == MainTab.DESIGN && next != MainTab.DESIGN) {
+            expandedCards = emptySet()
         }
+        tab = next
+        route = Route.MAIN
+        history.clear()
+        // Music Now を開いたら、いまの月を初期表示にする（前回の古い期間のままにしない）。
+        if (next == MainTab.MUSIC_NOW) {
+            musicNowPeriod = MusicNowRepository.currentPeriod()
+        }
+    }
+
+    /** v3.2-bate6: Music Now の期間を切り替える。 */
+    fun selectMusicNowPeriod(period: MusicNowRepository.Period) {
+        musicNowPeriod = period
+    }
+
+    fun back() {
+        route = if (history.isEmpty()) Route.MAIN else history.removeLast()
     }
 
     // -------------------------------------------------------------- 再読込 --
@@ -169,23 +237,23 @@ class AppState(val activity: MainActivity) {
     /** onResume / 初回。曲と通知アクセスの状態を取り直す。 */
     fun refresh() {
         granted = SessionAccess.hasNotificationAccess(activity)
+        // v3.2-bate15: エラーログの有無も取り直す（クラッシュ画面から戻ったとき）。
+        crashLogPresent = CrashStore.read(activity) != null
         NowPlaying.refreshOrRebind(activity)
         // v2.1-beta3.0.4: 鳴っていないときは、最後に聴いた曲をプレビューにも出す
         // （ウィジェットとプレビューが食い違わないように）。
         NowPlaying.restoreLast(activity)
-        // v3.1.3: ウィジェットの「更新あり」ドットから開かれたら、保存してある
-        // 最新版を先に出す（その場でダイアログに内容が出る）。合図は一度だけ。
+        // v3.1.3 移植: 更新ドットから開かれたら、保存してある最新版を先に出す。
         if (activity.intent?.getBooleanExtra(MainActivity.EXTRA_OPEN_UPDATE, false) == true) {
             activity.intent.removeExtra(MainActivity.EXTRA_OPEN_UPDATE)
             openUpdateOnLaunch = true
             if (update == null) update = UpdateState.pending(activity)
         }
-        // v3.1.4: 強制アップデートの対象なら、保存値の時点で先にダイアログを出す
-        // （画面を開いた直後から、閉じられないお知らせが出る）。
+        // v3.1.4 移植: 強制アップデートの対象なら、保存値の時点で先にダイアログを出す。
         forcedUpdate = UpdateState.forced(activity)
         revision++
         if (granted) scheduleWidgetUpdate()
-        // v3.1.2: 起動したときに一度だけ最新版を見に行く（結果は右上のチップに出る）。
+        // v3.1.2 移植: 起動したときに一度だけ最新版を見に行く。
         if (!updateCheckStarted) {
             updateCheckStarted = true
             checkForUpdates()
@@ -249,6 +317,10 @@ class AppState(val activity: MainActivity) {
     fun chooseStyle(next: WidgetUpdater.Style) {
         if (next == style) return
         style = next
+        // v3.2-bate15: One UI ⇔ Material 3 を切り替えたら、アコーディオンは閉じる
+        // （片方で開いていた「表示」「アニメーション」が、切り替え先でも
+        //  開きっぱなしにならないように）。
+        expandedCards = emptySet()
         // v3.1-beta10: 下部バーのバネを「タップした瞬間」に走らせる。
         //
         // Beta9 まではこの場で NowPlaying.refreshOrRebind（MediaSession の IPC）と
@@ -270,16 +342,8 @@ class AppState(val activity: MainActivity) {
     // -------------------------------------------------------------- 背景 --
 
     fun setBgMode(mode: String) {
+        // v3大巴9: 設定を変えるたびのトーストは全廃（画面とプレビューが即座に答える）。
         WidgetPrefs.setBgMode(activity, mode)
-        val label = activity.getString(
-            if (mode == WidgetPrefs.BG_ALBUM) R.string.bg_album else R.string.bg_standard
-        )
-        val message = if (mode == WidgetPrefs.BG_ALBUM && NowPlaying.albumArt == null) {
-            activity.getString(R.string.bg_album_no_art, label)
-        } else {
-            activity.getString(R.string.bg_changed, label)
-        }
-        toast(message)
         push()
     }
 
@@ -306,31 +370,113 @@ class AppState(val activity: MainActivity) {
         push()
     }
 
+    // -------------------------------------------------------- v3.2 文字色 --
+
+    fun setTextInk(value: String) {
+        WidgetPrefs.setTextInk(activity, value)
+        push()
+    }
+
+    // ------------------------------------------------------ v3.2 切り替え --
+
+    /**
+     * v3.2-bate5: 「フェード切り替え」スイッチ。
+     * 段階クロスフェードは廃止した（旧保存値は FADE として読み替える）。
+     */
+    fun setFadeEnabled(enabled: Boolean) {
+        WidgetPrefs.setFadeEnabled(activity, enabled)
+        push()
+    }
+
+    // --------------------------------------------------------- v3.2 ぼかし --
+
+    /** スライダーを動かしている間はプレビューに先に見せる。 */
+    fun touchBlur(percent: Int) {
+        liveBlurPercent = percent
+    }
+
+    fun setBlur(percent: Int) {
+        WidgetPrefs.setBlurPercent(activity, percent)
+        liveBlurPercent = null
+        revision++
+        WidgetBackground.prewarmAlbumBlur(
+            NowPlaying.albumArt,
+            WidgetPrefs.saturationFactor(WidgetPrefs.bgSaturationPercent(activity)),
+            WidgetPrefs.blurSourcePx(percent),
+            WidgetPrefs.blurRadius(percent)
+        )
+        scheduleWidgetUpdate()
+    }
+
+    // ----------------------------------------------------------- v3.2 歌詞 --
+
+    /**
+     * v3.2-bate13: at Music の集計 ON / OFF。ON に戻したときは、再生中なら
+     * すぐ集計を再開できるようリスナーへ合図する（過去の記録は消さない）。
+     */
+    fun setAtMusicEnabled(enabled: Boolean) {
+        WidgetPrefs.setAtMusicEnabled(activity, enabled)
+        if (enabled) MusicNotificationListener.requestProgressSync(activity)
+        push()
+    }
+
+    fun atMusicEnabled(): Boolean = WidgetPrefs.atMusicEnabled(activity)
+
+    /** 「オン」「オフ」の短い表示（設定の一覧・子画面用）。 */
+    fun atMusicStateLabel(enabled: Boolean = atMusicEnabled()): String = activity.getString(
+        if (enabled) R.string.at_music_on else R.string.at_music_off
+    )
+
+    fun setShowLyrics(show: Boolean) {
+        WidgetPrefs.setShowLyrics(activity, show)
+        if (show) {
+            LyricsRepository.maybeFetch(activity)
+        }
+        push()
+    }
+
+    /** この曲の歌詞を取り直す。 */
+    fun reloadLyrics() {
+        LyricsRepository.maybeFetch(activity, force = true)
+        toast(activity.getString(R.string.lyrics_reloading))
+        push()
+    }
+
+    /**
+     * v3.2-bate2: 歌詞のタイミング微調整（0.1 秒単位、-20..+20）。
+     * ＋ で歌詞が遅く、− で早く出る。0 に戻すと元どおり。
+     */
+    fun setLyricOffset(tenths: Int) {
+        WidgetPrefs.setLyricOffsetTenths(activity, tenths)
+        push()
+    }
+
     fun setGlassTexture(value: String) {
         WidgetPrefs.setOneUiTexture(activity, value)
-        val message = activity.getString(R.string.glass_texture_changed, glassTextureLabel(value))
-        toast(message)
         push()
     }
 
     fun setOneUiTone(value: String) {
         WidgetPrefs.setOneUiTone(activity, value)
-        val message = when {
-            value == GlassStyle.TONE_AUTO -> activity.getString(
-                R.string.glass_tone_auto_now,
-                glassToneLabel(
-                    if (SystemTheme.isNight(activity)) GlassStyle.TONE_BLACK else GlassStyle.TONE_WHITE
-                )
-            )
-
-            WidgetPrefs.alphaPercent(activity) == 0 && GlassStyle.isGlass(activity) ->
-                activity.getString(R.string.glass_need_visible, glassSummary())
-
-            else -> activity.getString(R.string.glass_tone_changed, glassToneLabel(value))
-        }
-        toast(message)
         push()
     }
+
+    /** v3.2-bate6: One UI のシェイプ（標準 / リーフA / リーフB / 右上しずく / 左上しずく / まる）。 */
+    fun setOneUiShape(value: String) {
+        WidgetPrefs.setOneUiShape(activity, value)
+        push()
+    }
+
+    fun shapeLabel(value: String): String = activity.getString(
+        when (value) {
+            OneUiShape.LEAF_A -> R.string.shape_leaf_a
+            OneUiShape.LEAF_B -> R.string.shape_leaf_b
+            OneUiShape.DROP_RIGHT -> R.string.shape_drop_right
+            OneUiShape.DROP_LEFT -> R.string.shape_drop_left
+            OneUiShape.ROUND -> R.string.shape_round
+            else -> R.string.shape_standard
+        }
+    )
 
     fun setRim(enabled: Boolean) {
         WidgetPrefs.setGlassRim(activity, enabled)
@@ -339,23 +485,11 @@ class AppState(val activity: MainActivity) {
 
     fun setLines(lines: Int) {
         WidgetPrefs.setTitleLines(activity, lines)
-        toast(
-            activity.getString(
-                R.string.title_lines_changed,
-                activity.getString(if (lines == 2) R.string.title_lines_2 else R.string.title_lines_1)
-            )
-        )
         push()
     }
 
     fun setShowArtist(show: Boolean) {
         WidgetPrefs.setShowArtist(activity, show)
-        toast(
-            activity.getString(
-                R.string.artist_changed,
-                activity.getString(if (show) R.string.artist_on_short else R.string.artist_off_short)
-            )
-        )
         push()
     }
 
@@ -363,38 +497,28 @@ class AppState(val activity: MainActivity) {
 
     fun setM3Color(value: String) {
         WidgetPrefs.setM3Color(activity, value)
-        toast(activity.getString(R.string.m3_changed, activity.getString(R.string.m3_color_label), m3ColorLabel(value)))
         push()
     }
 
     fun setM3Container(value: String) {
         WidgetPrefs.setM3Container(activity, value)
-        toast(activity.getString(R.string.m3_changed, activity.getString(R.string.m3_container_label), m3ContainerLabel(value)))
         push()
     }
 
     fun setM3Art(value: String) {
         WidgetPrefs.setM3ArtShape(activity, value)
-        toast(activity.getString(R.string.m3_changed, activity.getString(R.string.m3_art_label), m3ArtLabel(value)))
         push()
     }
 
     /** v3.1-beta1: M3 のスタイル。2×2 専用のスタイルは、他のサイズでは標準に落ちる。 */
     fun setM3Design(value: String) {
         WidgetPrefs.setM3Design(activity, value)
-        val message = if (!M3Design.supports(value, sizeWidthDp(), sizeTwoRows())) {
-            activity.getString(R.string.design_square_only)
-        } else {
-            activity.getString(R.string.design_changed, m3DesignLabel(value))
-        }
-        toast(message)
         push()
     }
 
     /** v3.1-beta1: M3 の背景色ソース。 */
     fun setM3BgSource(value: String) {
         WidgetPrefs.setM3BgSource(activity, value)
-        toast(activity.getString(R.string.m3_bg_changed, m3BgLabel(value)))
         push()
     }
 
@@ -420,7 +544,6 @@ class AppState(val activity: MainActivity) {
 
     fun setM3Button(value: String) {
         WidgetPrefs.setM3ButtonShape(activity, value)
-        toast(activity.getString(R.string.m3_changed, activity.getString(R.string.m3_button_label), m3ButtonLabel(value)))
         push()
     }
 
@@ -428,7 +551,6 @@ class AppState(val activity: MainActivity) {
 
     fun setThemeMode(value: String) {
         AppTheme.setMode(activity, value)
-        toast(activity.getString(R.string.m3_changed, activity.getString(R.string.theme_mode_label), modeLabel(value)))
         // 表示モードは Activity の作り直しで全画面に効く。
         activity.recreate()
     }
@@ -439,9 +561,6 @@ class AppState(val activity: MainActivity) {
         // dynamicLightColorScheme / dynamicDarkColorScheme が読むので、
         // Material の DynamicColors（AppCompatActivity 前提）は使わない。
         themeVersion++
-        if (!AppTheme.isDynamic(activity)) {
-            toast(activity.getString(R.string.m3_changed, activity.getString(R.string.theme_color_label), colorLabel(value)))
-        }
     }
 
     fun setCustomRgb(r: Int, g: Int, b: Int) {
@@ -481,6 +600,10 @@ class AppState(val activity: MainActivity) {
         Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
     }
 
+    fun openInquiry() {
+        SupportForm.open(activity)
+    }
+
     fun openNotificationAccess() {
         val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -508,12 +631,121 @@ class AppState(val activity: MainActivity) {
         }
     }
 
-    fun reset() {
+    /**
+     * v3.2-bate9: 「設定 > リセット > Music Now をリセット」。
+     * 集計データ（再生時間・回数・よく聴いた曲とアーティスト）だけを消し、
+     * 見た目の設定やウィジェットの配置はそのまま残す。
+     */
+    fun resetMusicNow() {
+        MusicNowRepository.clear(activity)
+        musicNowPeriod = MusicNowRepository.currentPeriod()
+        revision++
+    }
+
+    /**
+     * v3.2-bate15: 端末にクラッシュの診断情報（last-crash.txt）があるか。
+     *
+     * 「設定 > その他 > リセット > エラーログを削除」は、無いときは押せない
+     * ようにして「削除するエラーログはありません」と伝える。
+     */
+    var crashLogPresent by mutableStateOf(CrashStore.read(activity) != null)
+        private set
+
+    /**
+     * v3.2-bate15: 「設定 > その他 > リセット > エラーログを削除」。
+     *
+     * v3.2-bate14 ではエラー画面（[CrashActivity]）のボタンから消していたが、
+     * エラー画面は「起きたことを伝える・コピーする」に戻し、削除は設定側へ
+     * 集めた（他のリセット項目と同じ確認ダイアログ・同じ見た目で扱う）。
+     * アプリの設定・集計・ウィジェット・クリップボードには触らない。
+     * 実際の削除は [CrashStore.delete]（last-crash.txt と seen・空の crash/）。
+     */
+    fun deleteCrashDiagnostics() {
+        val deleted = CrashStore.delete(activity)
+        crashLogPresent = CrashStore.read(activity) != null
+        toast(
+            activity.getString(
+                if (deleted) R.string.reset_crash_done else R.string.reset_crash_failed
+            )
+        )
+    }
+
+    /**
+     * v3.2-bate9: 「設定 > リセット > 完全初期化」。
+     *
+     * v3.2-bate14: 消す対象を全部そろえた。ウィジェットの設定（[WidgetPrefs]）・
+     * アプリテーマ（[AppTheme]）・at Music の再生履歴（[MusicNowRepository]）・
+     * 歌詞（メモリと旧ディスクキャッシュ・[LyricsRepository]）・最後に再生した曲
+     * （[LastTrack]）・共有画像のキャッシュ（[ShareCard]）・クラッシュの診断情報
+     * （[CrashStore]）を初期状態へ戻し、Activity を作り直して画面とウィジェットを
+     * 組み直す。
+     *
+     * OS 側が持っている通知へのアクセス権限と、ホーム画面のウィジェットの配置は
+     * 消さない（アプリからは消せない）。
+     *
+     * at Music の初期値は OFF（新規インストールと同じ）になる。
+     */
+    fun fullReset() {
         WidgetPrefs.reset(activity)
+        AppTheme.reset(activity)
+        MusicNowRepository.clear(activity)
+        LyricsRepository.clearCache(activity)
         LastTrack.clear(activity)
+        // v3.2-bate14: 共有画像のキャッシュと、クラッシュの診断情報も消す。
+        ShareCard.clear(activity)
+        CrashStore.delete(activity)
+        crashLogPresent = false
         NowPlaying.reset()
-        push()
-        toast(activity.getString(R.string.reset_done))
+        musicNowPeriod = MusicNowRepository.currentPeriod()
+        style = WidgetUpdater.Style.ONE_UI
+        expandedCards = setOf("design")
+        route = Route.MAIN
+        history.clear()
+        sheetOpen = false
+        revision++
+        themeVersion++
+        scheduleWidgetUpdate()
+        // テーマ（ライト/ダーク・配色）も初期値に戻るので、画面ごと作り直す。
+        try {
+            activity.recreate()
+        } catch (t: Throwable) {
+            // 作り直せない場面（テストなど）でも、状態はもう初期化済み。
+        }
+    }
+
+    /**
+     * v3.2-bate9: Music Now タブの共有ボタン。
+     *
+     * 選んでいる期間の共有カード（PNG）を裏のスレッドで描き、共有シートを開く。
+     * 共有シートで相手を選ぶのは本人（アプリから勝手に送らない）。
+     */
+    fun shareMusicNow() {
+        val app = activity.applicationContext
+        val period = musicNowPeriod
+        Thread({
+            val started = try {
+                val snapshot = MusicNowRepository.snapshot(app, period)
+                val days = MusicNowRepository.recentDays(app)
+                val bitmap = ShareCard.render(app, snapshot, period, days)
+                val file = ShareCard.save(app, bitmap, period)
+                val intent = ShareCard.shareIntent(app, file)
+                activity.runOnUiThread {
+                    try {
+                        activity.startActivity(intent)
+                    } catch (t: Throwable) {
+                        toast(activity.getString(R.string.share_card_failed))
+                    }
+                }
+                true
+            } catch (t: Throwable) {
+                false
+            }
+            if (!started) {
+                activity.runOnUiThread {
+                    toast(activity.getString(R.string.share_card_failed))
+                }
+            }
+        }, "share-card").apply { isDaemon = true }.start()
     }
 
     // -------------------------------------------------------------- labels --
@@ -640,6 +872,8 @@ class Look private constructor(
     val glassTexture: String,
     val glassTone: String,
     val rim: Boolean,
+    /** v3.2-bate6: One UI のシェイプ。 */
+    val shape: String,
     val lines: Int,
     val artist: Boolean,
     val m3Color: String,
@@ -659,7 +893,18 @@ class Look private constructor(
     /** v3.1-beta1: M3 の背景色ソース。 */
     val m3Bg: String,
     /** v3.1-beta1: 手動カラー（ARGB）。 */
-    val m3Manual: Int
+    val m3Manual: Int,
+    /** v3.2: 文字色（自動 / 白 / 黒）。 */
+    val textInk: String,
+    /** v3.2: 切り替えアニメーション（フェード ON/OFF）。 */
+    val transition: String,
+    /** v3.2: ぼかし具合（0..100）。 */
+    val blur: Int,
+    /** v3.2: 歌詞の表示。 */
+    val lyrics: Boolean,
+    /** v3.2-bate5: 歌詞の取得元は「自動」（v3.2-bate13 以降は LRCLIB のみ）。 */
+    /** v3.2-bate2: 歌詞のタイミング微調整（0.1 秒単位、-20..+20）。 */
+    val lyricOffset: Int
 ) {
     val bgAlbum: Boolean get() = bgMode == WidgetPrefs.BG_ALBUM
 
@@ -670,6 +915,7 @@ class Look private constructor(
             glassTexture = WidgetPrefs.oneUiTexture(context),
             glassTone = WidgetPrefs.oneUiTone(context),
             rim = WidgetPrefs.glassRim(context),
+            shape = WidgetPrefs.oneUiShape(context),
             lines = WidgetPrefs.titleLines(context),
             artist = WidgetPrefs.showArtist(context),
             m3Color = WidgetPrefs.m3Color(context),
@@ -684,7 +930,12 @@ class Look private constructor(
             progress = WidgetPrefs.showProgress(context),
             design = WidgetPrefs.m3Design(context),
             m3Bg = WidgetPrefs.m3BgSource(context),
-            m3Manual = WidgetPrefs.m3ManualColor(context)
+            m3Manual = WidgetPrefs.m3ManualColor(context),
+            textInk = WidgetPrefs.textInk(context),
+            transition = WidgetPrefs.transition(context),
+            blur = WidgetPrefs.blurPercent(context),
+            lyrics = WidgetPrefs.showLyrics(context),
+            lyricOffset = WidgetPrefs.lyricOffsetTenths(context)
         )
     }
 }

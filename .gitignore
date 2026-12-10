@@ -1,24 +1,38 @@
 *.iml
 .gradle/
+**/.gradle/
 /local.properties
+local.properties
 /.idea/
 .DS_Store
 /build
+**/build/
 /app/build
 /captures
 .externalNativeBuild
 .cxx
-local.properties
 
+# Kotlin / Android Studio が作る作業用フォルダ
 .kotlin/
+**/.kotlin/
+.android/
+**/.android/
+analytics.settings
 
-# JVM のクラッシュログ（ビルド環境のメモリ不足で出たもの）
-hs_err_pid*.log
-replay_pid*.log
-
-# 署名鍵は絶対に入れない（漏れると、以後の版を他人が署名できてしまう）
+# 署名鍵・キーストアは絶対に入れない
 *.jks
 *.keystore
-*.b64
-/keys/
-/signing/
+
+# v3.2: OWASP Dependency-Check のレポート（Git 追跡しない）
+**/build/reports/dependency-check/
+dependency-check-data/
+**/dependency-check-report.*
+
+# v3.2: ビルドの診断ログ
+*.log
+
+# JVM / Kotlin のクラッシュ・エラーログ（ビルド環境のメモリ不足で出たもの）
+hs_err_pid*.log
+replay_pid*.log
+kotlin-*.log
+*.hprof

@@ -25,7 +25,7 @@ import javax.xml.parsers.DocumentBuilderFactory
  *  2. M3 2×2: ジャケ写を少し右へ、アーティスト名を曲名のすぐ下へ
  *  3. M3 1×X と One UI 1×3 / 1×4: 曲名が短いときアーティスト名がすぐ右隣、
  *     長いときは曲名側が省略されてアーティスト名が潰れない
- *  4. versionCode 35 / versionName 3.1
+ *  4. versionCode 38 / versionName 3.2-bate3（現行）
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -37,9 +37,9 @@ class WidgetRelease31Test {
     @Test
     fun theStyleNamesAreTheOnesTheUserChose() {
         val names = mapOf(
-            "design_classic" to "標準",
-            "design_blur1" to "ぼかし",
-            "design_twotone" to "2色グラデ",
+            "design_classic" to "ダイナミック（テーマ色）",
+            "design_blur1" to "ジャケットぼかし",
+            "design_twotone" to "2色グラデーション",
             "design_circle" to "円形 1",
             "design_circle_art" to "円形 2",
             "design_vinyl" to "レコード"
@@ -377,9 +377,8 @@ class WidgetRelease31Test {
     @Test
     fun theVersionIsTheReleaseOne() {
         val gradle = gradleFile().readText()
-        // v3.1.4: 公開用の最新版（版が上がったらここも上げる）。
-        assertTrue(gradle.contains("versionCode = 39"))
-        assertTrue(gradle.contains("versionName = \"3.1.4\""))
+        assertTrue(gradle.contains("versionCode = 52"))
+        assertTrue(gradle.contains("versionName = \"3.2\""))
     }
 
     // ------------------------------------------------------------- helpers --

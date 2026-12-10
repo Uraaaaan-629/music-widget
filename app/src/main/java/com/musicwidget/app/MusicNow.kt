@@ -1,0 +1,939 @@
+package com.musicwidget.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * v3.2-bate6: 「Music Now」— 今月の再生を自動で集計する保存庫。
+ *
+ *  - 再生中の曲を1秒ごとに見て、曲ごとの再生時間・再生回数、アーティストごとの
+ *    集計を [SharedPreferences] の JSON に残す。
+ *  - 同じ曲で累計 30 秒以上（曲の長さが分かるときはその 50% 以上）聴いたら
+ *    **1回** として数える。一時停止→再開・シーク・連打では二重に数えない。
+ *  - 月（`YYYY-MM`）が変わったら、新しい月の集計を 0 から始める。
+ *    **過去の月のデータは消さない**（年末の振り返り・年間まとめに使う）。
+ *  - JSON が壊れていてもクラッシュしない（空の集計として読み直す）。
+ *
+ * すべての読み書きは [lock] で直列化する（再生コールバックと画面の読み取りが
+ * 別スレッドから同時に来るため）。
+ */
+object MusicNowRepository {
+
+    private const val PREFS = "music_now"
+    private const val KEY_MONTHS = "months"
+    private const val KEY_LAST_ACTIVE_MONTH = "last_active_month"
+    private const val FORMAT_VERSION = 1
+
+    private const val TAG = "MusicNow"
+
+    /**
+     * v3.2-bate8: 1再生として数えるまでの再生時間（秒）。
+     *
+     * bate7 までの 30 秒（短い曲は長さの 50%）は、1曲を 20〜25 秒で送る使い方だと
+     * いつまでも回数が 0 のままだった（実機の「0時間 2分・0回」）。
+     * 本人の指定で 15 秒に短くし、短い曲は長さの 40% まで下げる。
+     */
+    const val PLAY_THRESHOLD_SECONDS = 15L
+
+    /** v3.2-bate8: 短い曲で使う「曲の長さの何%」か。 */
+    internal const val SHORT_TRACK_PERCENT = 40L
+
+    /** v3.2-bate8: 日ごとの秒数をどれだけ残すか（直近7日を見るので余裕を持たせる）。 */
+    internal const val DAY_HISTORY_LIMIT = 40
+
+    /** まとめて保存する間隔（ミリ秒）。毎秒ディスクに書かない。 */
+    internal const val SAVE_INTERVAL_MS = 5_000L
+
+    /**
+     * シーク（前へ飛ばした）とみなす余裕（ミリ秒）。
+     *
+     * 位置の丸めや再生速度の揺れで数ms〜数百msずれることはあるので、
+     * 「観測間隔から進みうる最大量」にこの余裕を足した分までは、本当に
+     * 再生が進んだものとして扱う。これを超えたら「シーク」として足さない。
+     */
+    internal const val SEEK_TOLERANCE_MS = 1_500L
+
+    /** 巻き戻し（後ろへ戻した）とみなす余裕（ミリ秒）。 */
+    internal const val REWIND_TOLERANCE_MS = 1_000L
+
+    /**
+     * v3.2: 曲が切り替わったとき、前の曲の「最後の観測から切り替えまで」を
+     * 足してよい上限の観測間隔（ミリ秒）。
+     *
+     * 通常のティック（1秒／0.25秒）なら、この範囲で切り替わったと分かるので
+     * 端数を前の曲に足せる。Doze で数十秒空いた場合は、いつ切り替わったかを
+     * 知る手段が無いので足さない（水増ししない）。
+     */
+    internal const val TRACK_TAIL_MAX_GAP_MS = 2_500L
+
+    private val lock = Any()
+
+    // ------------------------------------------------------------ 再生セッション --
+
+    /** いま数えている曲のキー（曲名｜アーティスト｜長さ）。 */
+    private var sessionKey: String? = null
+    private var sessionSeconds: Long = 0L
+    private var sessionCounted: Boolean = false
+
+    /** v3.2-bate15: いま数えている曲の表示情報（曲を切り替えるときの締めに使う）。 */
+    private var sessionTitle: String = ""
+    private var sessionArtist: String = ""
+    private var sessionDurationMs: Long = 0L
+
+    /** v3.2-bate15: 直前のティックで再生中だったか（最後の端数を足すかの判断）。 */
+    private var sessionPlaying: Boolean = false
+
+    /**
+     * 前回観測したときの「再生位置の推定値」（ms）。
+     *
+     * v3.2: 生の `PlaybackState.position` ではなく、その位置を書いた時刻
+     * （`lastPositionUpdateTime`）と再生速度から [now] まで進めた推定値どうしを
+     * 比べる。Doze でティックが数十秒遅れても「その間に進んだ分」を正しく
+     * 数えられる（以前の「5秒を超えた差分は捨てる」上限は廃止）。
+     */
+    private var lastPositionMs: Long = -1L
+
+    /** 前回観測した時刻（elapsedRealtime）。 */
+    private var lastTickAt: Long = 0L
+
+    /** 前回観測したときの再生速度（速度変更をシークと誤認しないため）。 */
+    private var lastSpeed: Float = 1f
+
+    /**
+     * v3.2: 曲ごとの1秒未満の端数（メモリ）。曲を切り替えて戻ってきても、
+     * 0.7秒＋0.5秒＝1秒のように数え直せるようにする。
+     */
+    private val carryMsBySong = HashMap<String, Long>()
+
+    /**
+     * v3.2-bate7: 1秒に満たない端数のms。
+     *
+     * これまでは `diff / 1000L` の切り捨てで、250ms 間隔（歌詞ON時のティック）
+     * だと毎回 0秒になり、何分再生しても1秒も加算されなかった。
+     * 端数をここに持ち越し、たまった 1000ms ごとに1秒として足す。
+     */
+    private var pendingMs: Long = 0L
+
+    /** 最後にディスクへ書いた時刻（elapsedRealtime）。 */
+    private val lastSaveAt = AtomicLong(0L)
+
+    // ------------------------------------------------------------------ モデル --
+
+    data class SongStat(
+        val title: String,
+        val artist: String,
+        val plays: Int,
+        val seconds: Long
+    ) {
+        val key: String get() = songKey(title, artist)
+    }
+
+    data class ArtistStat(
+        val artist: String,
+        val plays: Int,
+        val seconds: Long
+    )
+
+    /** 1か月ぶんの集計（ランキングは多い順）。 */
+    data class MonthSnapshot(
+        val month: String,
+        val totalSeconds: Long,
+        val totalPlays: Int,
+        val songs: List<SongStat>,
+        val artists: List<ArtistStat>
+    ) {
+        val isEmpty: Boolean get() = totalSeconds <= 0L && totalPlays <= 0
+    }
+
+    /** 表示する期間。月（YYYY-MM）または年（年間まとめ）。 */
+    sealed class Period {
+        data class Month(val key: String) : Period()
+        data class Year(val year: Int) : Period()
+
+        val id: String
+            get() = when (this) {
+                is Month -> "M:$key"
+                is Year -> "Y:$year"
+            }
+    }
+
+    /** 期間の見出し（例: 2026年12月 / 2026年 年間まとめ）。 */
+    data class PeriodLabel(val period: Period, val title: String, val subtitle: String)
+
+    // ------------------------------------------------------------- 今月の決定 --
+
+    /** 端末の「いま」を `YYYY-MM` で返す（テストから時刻を渡せる）。 */
+    internal fun monthKey(timeMs: Long = System.currentTimeMillis()): String {
+        val format = SimpleDateFormat("yyyy-MM", Locale.US)
+        return format.format(Date(timeMs))
+    }
+
+    internal fun yearOf(monthKey: String): Int =
+        monthKey.substringBefore('-').toIntOrNull() ?: 0
+
+    /**
+     * 年間まとめを公開してよいか。
+     *
+     * 本人の指定: **毎年12月1日（月 >= 12）に公開**。1〜11月はその年の
+     * 年間まとめを選べない。過去の年は12月を過ぎているので公開済み。
+     */
+    fun yearAvailable(
+        year: Int,
+        now: Calendar = Calendar.getInstance(),
+        currentMonthKey: String = monthKey()
+    ): Boolean {
+        val currentYear = yearOf(currentMonthKey).takeIf { it > 0 }
+            ?: (now.get(Calendar.YEAR))
+        val month = now.get(Calendar.MONTH) + 1
+        return when {
+            year < currentYear -> true
+            year > currentYear -> false
+            else -> month >= 12
+        }
+    }
+
+    /** v3.2-bate9: 期間の見出し（例: 2026年12月 / 2026年 年間まとめ）。画面と共有カードで共通。 */
+    fun periodTitle(period: Period): String = when (period) {
+        is Period.Month -> {
+            val parts = period.key.split('-')
+            val y = parts.getOrNull(0)?.toIntOrNull() ?: 0
+            val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            "${y}年${m}月"
+        }
+        is Period.Year -> "${period.year}年 年間まとめ"
+    }
+
+    /** 表示できる期間の一覧（保存済みの月＋公開済みの年）。新しい順。 */
+    fun periods(context: Context, now: Calendar = Calendar.getInstance()): List<PeriodLabel> {
+        val months = synchronized(lock) { readMonths(context) }.keys.sortedDescending()
+        val currentKey = monthKey(now.timeInMillis)
+        val allMonths = (months + currentKey).distinct().sortedDescending()
+        val out = mutableListOf<PeriodLabel>()
+        for (key in allMonths) {
+            val (y, m) = key.split('-').let { it.getOrNull(0)?.toIntOrNull() to it.getOrNull(1)?.toIntOrNull() }
+            if (y == null || m == null) continue
+            out += PeriodLabel(
+                Period.Month(key),
+                "${y}年${m}月",
+                if (key == currentKey) "今月" else "アーカイブ"
+            )
+        }
+        val years = allMonths.mapNotNull { yearOf(it).takeIf { y -> y > 0 } }.distinct().sortedDescending()
+        for (year in years) {
+            val available = yearAvailable(year, now, currentKey)
+            out += PeriodLabel(
+                Period.Year(year),
+                "${year}年 年間まとめ",
+                if (available) "保存した全月の合算" else "12/1 に公開"
+            )
+        }
+        return out
+    }
+
+    /** いま選べる最初の期間（今月）。 */
+    fun currentPeriod(): Period = Period.Month(monthKey())
+
+    // ------------------------------------------------------------ 集計の更新 --
+
+    /**
+     * 再生状態を1回ぶん観測する。再生中は1秒ごとに呼ぶ。
+     *
+     * @param positionMs セッションの再生位置（不明なら -1）
+     * @param art v3.2-bate14 以降は使わない（at Music はジャケ写を保存しない）。
+     *   呼び出し側との互換のために引数だけ残している。
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun observe(
+        context: Context,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        isPlaying: Boolean,
+        positionMs: Long,
+        art: Bitmap? = null,
+        nowMs: Long = System.currentTimeMillis(),
+        elapsedMs: Long = SystemClock.elapsedRealtime(),
+        /** `PlaybackState.lastPositionUpdateTime`（elapsedRealtime 基準）。不明は -1。 */
+        positionUpdatedAtMs: Long = -1L,
+        /** `PlaybackState.playbackSpeed`（不明は 1.0）。 */
+        playbackSpeed: Float = 1f
+    ) {
+        if (title.isBlank() || artist.isBlank()) return
+        val key = songKey(title, artist)
+        synchronized(lock) {
+            if (sessionKey != key) {
+                // メタデータの取りこぼしなどで、曲が変わったことに気づいた場合。
+                // 前の曲を締めてから、新しい曲のセッションを始める。
+                closeSession(context, nowMs, elapsedMs)
+                startSession(context, key, title, artist, durationMs, elapsedMs)
+            }
+            sessionTitle = title
+            sessionArtist = artist
+            sessionDurationMs = durationMs
+
+            // v3.2: 再生位置が取得できないときは、時計の差で水増ししない。
+            // （以前は最大5秒ぶん時計で補っていたため、画面 OFF 中に実際より
+            //   多く数えることがあった。）停止・一時停止なら基準を捨てる。
+            if (positionMs < 0L) {
+                if (!isPlaying) {
+                    sessionPlaying = false
+                    lastPositionMs = -1L
+                    lastTickAt = elapsedMs
+                }
+                maybeSave(context, nowMs, force = !isPlaying)
+                return
+            }
+
+            val positionNow = estimatedPositionMs(
+                positionMs, positionUpdatedAtMs, playbackSpeed, isPlaying, elapsedMs, durationMs
+            )
+            val deltaMs = progressDeltaMs(positionNow, elapsedMs, playbackSpeed)
+            // v3.2: 一時停止・停止に変わったときの観測も「止まるまでに再生されていた
+            // 分」を含むので、isPlaying に関係なく足す（delta は位置の差で、
+            // シーク・巻き戻しは [progressDeltaMs] が既に除いている）。
+            if (deltaMs > 0L) {
+                pendingMs += deltaMs
+                val deltaSeconds = pendingMs / 1000L
+                if (deltaSeconds > 0L) {
+                    pendingMs %= 1000L
+                    addSeconds(context, title, artist, durationMs, deltaSeconds, nowMs)
+                }
+            }
+            lastPositionMs = positionNow
+            lastTickAt = elapsedMs
+            lastSpeed = playbackSpeed
+            sessionPlaying = isPlaying
+            if (!isPlaying) {
+                // 一時停止・停止・バッファリング: 位置の基準を捨てる。
+                // 再開したら、また位置の差で数える（停止中のシークを数えない）。
+                lastPositionMs = -1L
+            }
+            maybeSave(context, nowMs, force = !isPlaying)
+        }
+    }
+
+    /**
+     * v3.2: 観測した `PlaybackState` から「いまの再生位置」を推定する。
+     *
+     * 再生中は、セッションが位置を書いた時刻からの経過 × 再生速度だけ進める
+     * （セッションが数秒位置を更新しなくても、その間の再生時間を取りこぼさない）。
+     * 一時停止・停止・バッファリング中は、報告された位置をそのまま使う
+     * （バッファリング中に勝手に進めない）。
+     */
+    internal fun estimatedPositionMs(
+        positionMs: Long,
+        positionUpdatedAtMs: Long,
+        playbackSpeed: Float,
+        playing: Boolean,
+        atElapsedMs: Long,
+        durationMs: Long = 0L
+    ): Long {
+        if (!playing) return positionMs
+        if (positionMs < 0L) return -1L
+        val base = positionMs.coerceAtLeast(0L)
+        val speed = playbackSpeed.coerceAtLeast(0f)
+        val progressed = if (positionUpdatedAtMs > 0L && positionUpdatedAtMs <= atElapsedMs) {
+            base + ((atElapsedMs - positionUpdatedAtMs) * speed).toLong()
+        } else {
+            base
+        }
+        return if (durationMs > 0L) progressed.coerceAtMost(durationMs) else progressed
+    }
+
+    /**
+     * v3.2: 前回の観測から今回までに「実際に再生で進んだ」ミリ秒。
+     *
+     * 観測間隔から進みうる最大量（間隔 × 速度 ＋ [SEEK_TOLERANCE_MS]）を超える
+     * 前進はシークとして足さない。巻き戻しも足さない（基準だけ合わせ直す）。
+     * これで Doze の数十秒の遅れは数えつつ、シーク・巻き戻し・速度変更の
+     * 誤加算を防ぐ。
+     */
+    private fun progressDeltaMs(positionMs: Long, atElapsedMs: Long, speed: Float): Long {
+        val previous = lastPositionMs
+        val previousAt = lastTickAt
+        // v3.2: 最初の観測は elapsedMs = 0 のこともあるので、時刻の 0 を
+        // 「まだ観測していない」と取り違えない（位置の -1 だけを見る）。
+        if (previous < 0L) return 0L
+        val gap = (atElapsedMs - previousAt).coerceAtLeast(0L)
+        val delta = positionMs - previous
+        // 巻き戻し・曲の先頭へ戻った: 足さない。端数も捨てない（直前に聴いた分）。
+        if (delta < -REWIND_TOLERANCE_MS) return 0L
+        if (delta <= 0L) return 0L
+        val fastest = maxOf(speed, lastSpeed, 1f)
+        val maxAllowed = (gap * fastest).toLong() + SEEK_TOLERANCE_MS
+        // 観測間隔から説明できない前進はシーク。足さない。
+        if (delta > maxAllowed) return 0L
+        return delta
+    }
+
+    /**
+     * 曲が変わった（メタデータが変わった）ときに呼ぶ。前の曲を締めてから、
+     * 新しい曲のセッションを始める。
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun onTrackChanged(
+        context: Context,
+        title: String,
+        artist: String,
+        art: Bitmap?,
+        /** v3.2-bate15: 次の曲の長さ（1回のしきい値に使う）。 */
+        durationMs: Long = 0L,
+        /** テストから時刻を渡せる（省くと本物の時計）。 */
+        nowMs: Long = System.currentTimeMillis(),
+        elapsedMs: Long = SystemClock.elapsedRealtime()
+    ) {
+        if (title.isBlank() || artist.isBlank()) return
+        val key = songKey(title, artist)
+        synchronized(lock) {
+            // v3.2-bate7: セッションを0に戻すのは **本当に別の曲になったとき** だけ。
+            // 同じ曲でジャケ写が遅れて届くなどして onMetadataChanged が再送されても、
+            // それまでの再生時間と「1回」の判定を消さない。
+            if (sessionKey != key) {
+                closeSession(context, nowMs, elapsedMs)
+                startSession(context, key, title, artist, durationMs, elapsedMs)
+            }
+            flush(context)
+        }
+    }
+
+    /**
+     * v3.2: 曲のセッションを始める。
+     *
+     * 前の曲の1秒未満の端数は、その曲の持ち越し（[SongData.carryMs]）として
+     * 保存してあるので、同じ曲に戻ってきたときはそこから数え直す。
+     */
+    private fun startSession(
+        context: Context,
+        key: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        elapsedMs: Long
+    ) {
+        sessionKey = key
+        sessionTitle = title
+        sessionArtist = artist
+        sessionDurationMs = durationMs
+        sessionSeconds = 0L
+        sessionCounted = false
+        sessionPlaying = false
+        lastPositionMs = -1L
+        lastSpeed = 1f
+        lastTickAt = elapsedMs
+        pendingMs = maxOf(carryMsBySong[key] ?: 0L, carryMsOf(context, key)).coerceIn(0L, 999L)
+    }
+
+    /**
+     * v3.2: 曲のセッションを締める。
+     *
+     * 最後の観測から曲が変わる（止まる）までが [TRACK_TAIL_MAX_GAP_MS] 以内なら、
+     * その分を前の曲にだけ足す（画面 OFF の1秒ティックでも最後の1秒を落とさない）。
+     * それ以上空いているとき（Doze）は、いつ切り替わったか分からないので足さない。
+     * 足したあとの1秒未満の端数は、その曲の持ち越しとして保存する。
+     */
+    private fun closeSession(context: Context, nowMs: Long, elapsedMs: Long) {
+        if (sessionPlaying && sessionKey != null && sessionTitle.isNotBlank()) {
+            var tailMs = 0L
+            if (lastPositionMs >= 0L) {
+                val gap = elapsedMs - lastTickAt
+                if (gap in 0L..TRACK_TAIL_MAX_GAP_MS) {
+                    val speed = lastSpeed.coerceAtLeast(1f)
+                    var position = lastPositionMs + (gap * speed).toLong()
+                    if (sessionDurationMs > 0L) position = position.coerceAtMost(sessionDurationMs)
+                    tailMs = (position - lastPositionMs).coerceAtLeast(0L)
+                }
+            }
+            pendingMs += tailMs
+            val deltaSeconds = pendingMs / 1000L
+            pendingMs %= 1000L
+            if (deltaSeconds > 0L) {
+                addSeconds(
+                    context, sessionTitle, sessionArtist, sessionDurationMs, deltaSeconds, nowMs
+                )
+            }
+            // addSeconds が書いたあとの「いまの端数」を、この曲の持ち越しにする。
+            storeCarry(context, sessionKey!!, pendingMs)
+        }
+        sessionKey = null
+        sessionTitle = ""
+        sessionArtist = ""
+        sessionDurationMs = 0L
+        sessionSeconds = 0L
+        sessionCounted = false
+        sessionPlaying = false
+        lastPositionMs = -1L
+        lastSpeed = 1f
+        lastTickAt = elapsedMs
+        pendingMs = 0L
+    }
+
+    /**
+     * v3.2: MediaSession が破棄された・読めなくなったとき。
+     *
+     * 最後に観測できた位置までを締め、それ以上は足さない（水増ししない）。
+     */
+    fun onSessionLost(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+        elapsedMs: Long = SystemClock.elapsedRealtime()
+    ) {
+        synchronized(lock) {
+            closeSession(context, nowMs, elapsedMs)
+            flush(context)
+        }
+    }
+
+    /** 秒数を今月の集計へ足し、しきい値を超えたら1回として数える。 */
+    private fun addSeconds(
+        context: Context,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        deltaSeconds: Long,
+        nowMs: Long
+    ) {
+        val key = monthKey(nowMs)
+        val months = readMonths(context)
+        val month = months.getOrPut(key) { MonthData() }
+        val song = month.songs.getOrPut(songKey(title, artist)) {
+            SongData(title = title, artist = artist)
+        }
+        song.title = title
+        song.artist = artist
+        song.seconds += deltaSeconds
+        val artistData = month.artists.getOrPut(artist) { ArtistData() }
+        artistData.seconds += deltaSeconds
+        month.seconds += deltaSeconds
+        sessionSeconds += deltaSeconds
+
+        val threshold = playThresholdSeconds(durationMs)
+        // v3.2-bate8: 「同じ曲を続けて聴いている間は1回だけ」はそのままに、
+        // 曲の途中でプロセスが落ちたり、別の曲をはさんで戻ってきたりしても
+        // 聴いた秒数が消えないよう、曲ごとに「あと何秒で1回か」を持ち越す。
+        song.pending += deltaSeconds
+        if (!sessionCounted && (sessionSeconds >= threshold || song.pending >= threshold)) {
+            sessionCounted = true
+            song.pending = 0L
+            song.plays += 1
+            artistData.plays += 1
+            month.plays += 1
+        }
+        month.lastActiveAt = nowMs
+        // v3.2: 1秒未満の端数は、その曲の持ち越しとして保存する（曲を切り替えて
+        // 戻ってきても、端数から数え直せる）。
+        song.carryMs = pendingMs % 1000L
+        carryMsBySong[songKey(title, artist)] = song.carryMs
+        // v3.2-bate8: 右上のグラフ用に、日ごとの秒数も残す（直近7日分だけ）。
+        val day = dayKey(nowMs)
+        month.days[day] = (month.days[day] ?: 0L) + deltaSeconds
+        while (month.days.size > DAY_HISTORY_LIMIT) {
+            val oldest = month.days.keys.minOrNull() ?: break
+            month.days.remove(oldest)
+        }
+        writeMonths(context, months)
+        prefs(context).edit().putString(KEY_LAST_ACTIVE_MONTH, key).apply()
+    }
+
+    /**
+     * v3.2-bate8: 1再生と数えるまでの秒数（15秒 / 曲の長さの40% の小さいほう）。
+     *
+     * 5分の曲でも 15 秒で1回、30秒の短い曲なら 12 秒で1回。
+     */
+    internal fun playThresholdSeconds(durationMs: Long): Long {
+        if (durationMs <= 0L) return PLAY_THRESHOLD_SECONDS
+        val part = durationMs * SHORT_TRACK_PERCENT / 100L / 1000L
+        return minOf(PLAY_THRESHOLD_SECONDS, maxOf(1L, part))
+    }
+
+    // ------------------------------------------------------------------ 読み出し --
+
+    /** 指定した期間の集計。保存が無ければ空。 */
+    fun snapshot(context: Context, period: Period): MonthSnapshot = synchronized(lock) {
+        val months = readMonths(context)
+        when (period) {
+            is Period.Month -> snapshotOf(period.key, listOfNotNull(months[period.key]))
+            is Period.Year -> {
+                val keys = months.keys.filter { yearOf(it) == period.year }.sorted()
+                snapshotOf("${period.year}", keys.mapNotNull { months[it] })
+            }
+        }
+    }
+
+    private fun snapshotOf(label: String, months: List<MonthData>): MonthSnapshot {
+        var seconds = 0L
+        var plays = 0
+        val songs = LinkedHashMap<String, SongStat>()
+        val artists = LinkedHashMap<String, ArtistStat>()
+        for (month in months) {
+            seconds += month.seconds
+            plays += month.plays
+            for ((key, song) in month.songs) {
+                // v3.2-bate9: 1回も数えていない曲はランキングに載せない。
+                //
+                // bate8 までは「0回 かつ 0秒」だけを除外していたため、15秒に
+                // 満たない（1回にならない）再生でも秒数が付き、順位表に
+                // 「0回」の曲が並んでいた（実機の「一瞬でも再生すると0回」）。
+                // 秒数は総再生時間（month.seconds）にはそのまま加算し、
+                // ランキングは1回以上数えたものだけにする。
+                if (song.plays <= 0) continue
+                val current = songs[key]
+                songs[key] = SongStat(
+                    song.title,
+                    song.artist,
+                    (current?.plays ?: 0) + song.plays,
+                    (current?.seconds ?: 0L) + song.seconds
+                )
+            }
+            for ((name, artist) in month.artists) {
+                // v3.2-bate9: 曲と同じく、1回も数えていないアーティストは出さない。
+                if (artist.plays <= 0) continue
+                val current = artists[name]
+                artists[name] = ArtistStat(
+                    name,
+                    (current?.plays ?: 0) + artist.plays,
+                    (current?.seconds ?: 0L) + artist.seconds
+                )
+            }
+        }
+        val ranked = songs.values.sortedWith(
+            compareByDescending<SongStat> { it.plays }.thenByDescending { it.seconds }
+                .thenBy { it.title }
+        )
+        val rankedArtists = artists.values.sortedWith(
+            compareByDescending<ArtistStat> { it.plays }.thenByDescending { it.seconds }
+                .thenBy { it.artist }
+        )
+        return MonthSnapshot(
+            month = label,
+            totalSeconds = seconds,
+            totalPlays = plays,
+            songs = ranked,
+            artists = rankedArtists
+        )
+    }
+
+    /**
+     * 月別の保存を消さずに残す（年間まとめ用）。テストと診断用に、
+     * 保存されている月のキーを返す。
+     */
+    fun archivedMonths(context: Context): List<String> = synchronized(lock) {
+        readMonths(context).keys.sorted()
+    }
+
+    /** いまのセッションの状態（テスト用）。 */
+    internal fun sessionSnapshot(): Triple<String?, Long, Boolean> =
+        synchronized(lock) { Triple(sessionKey, sessionSeconds, sessionCounted) }
+
+    /**
+     * v3.2-bate14: at Music の保存（月ごとの集計）が1件でもあるか。
+     *
+     * 旧バージョンから更新したときに「集計を続けるか」を決めるために見る。
+     * 中身は解析せず、保存されている JSON に月の入れものが入っているかだけを
+     * 確かめる（1秒ごとに呼ばれても軽い）。
+     */
+    fun hasStoredData(context: Context): Boolean = try {
+        val raw = prefs(context).getString(KEY_MONTHS, null)
+        raw != null && raw.length > 24 && raw.contains("\"months\"") && raw.contains("\"seconds\"")
+    } catch (t: Throwable) {
+        false
+    }
+
+    /** テスト用: セッションを初期化する。 */
+    internal fun resetSessionForTest() {
+        synchronized(lock) {
+            sessionKey = null
+            sessionSeconds = 0L
+            sessionCounted = false
+            sessionTitle = ""
+            sessionArtist = ""
+            sessionDurationMs = 0L
+            sessionPlaying = false
+            lastPositionMs = -1L
+            lastSpeed = 1f
+            lastTickAt = 0L
+            pendingMs = 0L
+            carryMsBySong.clear()
+        }
+    }
+
+    /** v3.2: その曲の1秒未満の端数（ms）。保存が無ければ 0。 */
+    private fun carryMsOf(context: Context, key: String): Long =
+        readMonths(context).values.firstNotNullOfOrNull { it.songs[key]?.carryMs } ?: 0L
+
+    /**
+     * v3.2: 1秒未満の端数を、その曲の持ち越しとして書き戻す。
+     *
+     * 曲の切り替え時に「0.7秒ぶん聴いた」を捨てないためのもの。
+     */
+    private fun storeCarry(context: Context, key: String, carryMs: Long) {
+        carryMsBySong[key] = carryMs.coerceIn(0L, 999L)
+        val months = readMonths(context)
+        var changed = false
+        for (month in months.values) {
+            val song = month.songs[key] ?: continue
+            song.carryMs = carryMs.coerceIn(0L, 999L)
+            changed = true
+        }
+        if (changed) writeMonths(context, months)
+    }
+
+    /** すべての保存を消す（アプリの「リセット」用）。 */
+    fun clear(context: Context) {
+        synchronized(lock) {
+            prefs(context).edit().clear().apply()
+            resetSessionForTest()
+        }
+    }
+
+    // ------------------------------------------------------------------ 保存 --
+
+    private fun maybeSave(context: Context, nowMs: Long, force: Boolean) {
+        val last = lastSaveAt.get()
+        if (!force && nowMs - last < SAVE_INTERVAL_MS) return
+        lastSaveAt.set(nowMs)
+        prefs(context).edit()
+            .putString(KEY_LAST_ACTIVE_MONTH, monthKey(nowMs))
+            .apply()
+    }
+
+    /** いまのメモリ上の集計を書き出す（曲の切り替わり・一時停止・画面を閉じるとき）。 */
+    fun flush(context: Context) {
+        synchronized(lock) {
+            // addSeconds が毎回 writeMonths しているので、ここでは時刻だけ残す。
+            prefs(context).edit()
+                .putString(KEY_LAST_ACTIVE_MONTH, monthKey())
+                .apply()
+        }
+    }
+
+    private class SongData(
+        var title: String = "",
+        var artist: String = "",
+        var plays: Int = 0,
+        var seconds: Long = 0L,
+        /** v3.2-bate8: 次の1回までの持ち越し秒数（再起動をまたぐ）。 */
+        var pending: Long = 0L,
+        /** v3.2: 1秒未満の端数（ms）。曲を切り替えても失わない。 */
+        var carryMs: Long = 0L
+    )
+
+    private class ArtistData(
+        var plays: Int = 0,
+        var seconds: Long = 0L
+    )
+
+    private class MonthData(
+        var seconds: Long = 0L,
+        var plays: Int = 0,
+        var songs: LinkedHashMap<String, SongData> = LinkedHashMap(),
+        var artists: LinkedHashMap<String, ArtistData> = LinkedHashMap(),
+        /** v3.2-bate8: 日ごとの再生秒数（yyyy-MM-dd → 秒）。右上のグラフ用。 */
+        var days: LinkedHashMap<String, Long> = LinkedHashMap(),
+        var lastActiveAt: Long = 0L
+    )
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** 壊れた JSON は空として扱う（クラッシュさせない）。 */
+    private fun readMonths(context: Context): LinkedHashMap<String, MonthData> {
+        val out = LinkedHashMap<String, MonthData>()
+        val raw = try {
+            prefs(context).getString(KEY_MONTHS, null)
+        } catch (t: Throwable) {
+            null
+        } ?: return out
+        try {
+            val root = JSONObject(raw)
+            val months = root.optJSONObject("months") ?: return out
+            val keys = months.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (!Regex("\\d{4}-\\d{2}").matches(key)) continue
+                val obj = months.optJSONObject(key) ?: continue
+                val data = MonthData(
+                    seconds = obj.optLong("seconds", 0L).coerceAtLeast(0L),
+                    plays = obj.optInt("plays", 0).coerceAtLeast(0),
+                    lastActiveAt = obj.optLong("last", 0L)
+                )
+                obj.optJSONArray("songs")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val song = array.optJSONObject(i) ?: continue
+                        val title = song.optString("title").takeIf { it.isNotBlank() } ?: continue
+                        val artist = song.optString("artist").takeIf { it.isNotBlank() } ?: continue
+                        data.songs[songKey(title, artist)] = SongData(
+                            title, artist,
+                            song.optInt("plays", 0).coerceAtLeast(0),
+                            song.optLong("seconds", 0L).coerceAtLeast(0L),
+                            song.optLong("pending", 0L).coerceAtLeast(0L),
+                            song.optLong("carryMs", 0L).coerceIn(0L, 999L)
+                        )
+                    }
+                }
+                obj.optJSONArray("artists")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val artist = array.optJSONObject(i) ?: continue
+                        val name = artist.optString("name").takeIf { it.isNotBlank() } ?: continue
+                        data.artists[name] = ArtistData(
+                            artist.optInt("plays", 0).coerceAtLeast(0),
+                            artist.optLong("seconds", 0L).coerceAtLeast(0L)
+                        )
+                    }
+                }
+                // v3.2-bate14: 旧バージョンが保存したジャケ写のサムネ（"arts"）は
+                // 読み込まない。次に保存したときに、まとめて消える。
+                // v3.2-bate8: 日ごとの秒数（グラフ用）。無い旧データは空のまま。
+                obj.optJSONObject("days")?.let { days ->
+                    val dayKeys = days.keys()
+                    while (dayKeys.hasNext()) {
+                        val day = dayKeys.next()
+                        if (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(day)) continue
+                        val value = days.optLong(day, 0L)
+                        if (value > 0L) data.days[day] = value
+                    }
+                }
+                out[key] = data
+            }
+        } catch (t: Throwable) {
+            Log.i(TAG, "stored json unreadable: ${t.javaClass.simpleName}")
+            return LinkedHashMap()
+        }
+        return out
+    }
+
+    private fun writeMonths(context: Context, months: LinkedHashMap<String, MonthData>) {
+        try {
+            val root = JSONObject()
+            root.put("v", FORMAT_VERSION)
+            val obj = JSONObject()
+            for ((key, data) in months) {
+                val month = JSONObject()
+                month.put("seconds", data.seconds)
+                month.put("plays", data.plays)
+                month.put("last", data.lastActiveAt)
+                val songs = JSONArray()
+                for (song in data.songs.values) {
+                    songs.put(
+                        JSONObject()
+                            .put("title", song.title)
+                            .put("artist", song.artist)
+                            .put("plays", song.plays)
+                            .put("seconds", song.seconds)
+                            .put("pending", song.pending)
+                            .put("carryMs", song.carryMs)
+                    )
+                }
+                month.put("songs", songs)
+                val artists = JSONArray()
+                for ((name, artist) in data.artists) {
+                    artists.put(
+                        JSONObject()
+                            .put("name", name)
+                            .put("plays", artist.plays)
+                            .put("seconds", artist.seconds)
+                    )
+                }
+                month.put("artists", artists)
+                // v3.2-bate8: 日ごとの秒数（グラフ用）。
+                val days = JSONObject()
+                for ((day, value) in data.days) days.put(day, value)
+                month.put("days", days)
+                obj.put(key, month)
+            }
+            root.put("months", obj)
+            prefs(context).edit().putString(KEY_MONTHS, root.toString()).apply()
+        } catch (t: Throwable) {
+            Log.i(TAG, "could not save: ${t.javaClass.simpleName}")
+        }
+    }
+
+    // v3.2-bate14: at Music はジャケ写（サムネイル）を保存しない。
+    // 画面の右側のジャケ写を削除したので、保存も参照も不要になった
+    // （プライバシーポリシー 1-4 も「サムネイルは保存しません」に合わせた）。
+
+    /** 曲を区別するキー（曲名とアーティスト名）。 */
+    internal fun songKey(title: String, artist: String): String =
+        title.trim().lowercase(Locale.ROOT) + "\u0001" + artist.trim().lowercase(Locale.ROOT)
+
+    // ------------------------------------------------------------ 日ごとの集計 --
+
+    /** v3.2-bate8: `yyyy-MM-dd`（端末の現在時刻）。 */
+    internal fun dayKey(timeMs: Long = System.currentTimeMillis()): String {
+        val format = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        return format.format(Date(timeMs))
+    }
+
+    /** v3.2-bate8: 1日ぶんの再生秒数。 */
+    data class DayStat(val day: String, val seconds: Long)
+
+    /**
+     * v3.2-bate8: 直近 [days] 日（今日を含む）の再生秒数。古い日から順に並べる。
+     *
+     * 保存が無い日は 0 秒。旧バージョンのデータ（日別を持っていない）でも
+     * 落ちないように、その場合は全部 0 になる（画面側はそれを見て傾斜を付ける）。
+     */
+    fun recentDays(
+        context: Context,
+        days: Int = 7,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<DayStat> = synchronized(lock) {
+        val count = days.coerceIn(1, 31)
+        val byDay = HashMap<String, Long>()
+        for (month in readMonths(context).values) {
+            for ((day, seconds) in month.days) {
+                byDay[day] = (byDay[day] ?: 0L) + seconds
+            }
+        }
+        val calendar = Calendar.getInstance()
+        calendar.timeInMillis = nowMs
+        val keys = ArrayList<String>(count)
+        for (offset in (count - 1) downTo 0) {
+            val c = Calendar.getInstance()
+            c.timeInMillis = calendar.timeInMillis
+            c.add(Calendar.DAY_OF_YEAR, -offset)
+            keys += dayKey(c.timeInMillis)
+        }
+        keys.map { DayStat(it, byDay[it] ?: 0L) }
+    }
+
+    // ---------------------------------------------------------------- リセット --
+
+    /**
+     * v3.2-bate8: 指定した月の集計だけを消す（ほかの月・年間まとめは残す）。
+     * その月を今聞いている途中なら、数えしているセッションも 0 に戻す。
+     */
+    fun resetMonth(context: Context, month: String) {
+        synchronized(lock) {
+            val months = readMonths(context)
+            if (months.remove(month) != null) writeMonths(context, months)
+            if (month == monthKey()) {
+                sessionSeconds = 0L
+                sessionCounted = false
+                pendingMs = 0L
+            }
+        }
+    }
+
+    /** v3.2-bate8: 表示中の期間（月 / 年）の集計を消す。 */
+    fun resetPeriod(context: Context, period: Period) {
+        when (period) {
+            is Period.Month -> resetMonth(context, period.key)
+            is Period.Year -> synchronized(lock) {
+                val months = readMonths(context)
+                val targets = months.keys.filter { yearOf(it) == period.year }
+                if (targets.isEmpty()) return
+                for (key in targets) months.remove(key)
+                writeMonths(context, months)
+            }
+        }
+    }
+}

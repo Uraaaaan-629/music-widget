@@ -1,16 +1,15 @@
 package com.musicwidget.app
 
 import android.content.Context
+import android.appwidget.AppWidgetManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.media.MediaMetadata
 import android.media.session.PlaybackState
 import android.os.SystemClock
-import android.view.LayoutInflater
 import android.view.View
 import android.widget.FrameLayout
-import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -608,127 +607,315 @@ class WidgetRenderTest {
     }
 
     /**
-     * v3.1.3: 2026-12-07 の要件（案D・直径22dp）の確認用。
+     * v3.2: 文字色・ぼかし具合・彩度・歌詞の実寸プレビュー。
      *
-     * 新しい版を保存した状態で、One UI（1×2 / 1×3 / 1×4 / 2×2 / 2×3 / 2×4）と
-     * Material 3（標準の 1×X / 2×2、円形 1 / 円形 2 / レコードの 2×2）を描く。
-     * 同じ条件でドット無しの絵も1枚描いて、差分を見られるようにする。
+     * `-Dwidget.render.out=/workspace/previews/music-widget-v3.2-bate1` で
+     * 指定したフォルダに、そのまま人に見せられる PNG を書き出す。
      */
     @Test
-    fun renderV313UpdateDotChecks() {
+    fun renderV32Checks() {
         val context: Context = RuntimeEnvironment.getApplication()
-        prepareNowPlaying()
-        WidgetPrefs.setShowArtist(context, true)
+        WidgetPrefs.reset(context)
         WidgetPrefs.setM3Color(context, M3Style.COLOR_ALBUM)
         WidgetPrefs.setShowProgress(context, true)
         WidgetPrefs.setTitleLines(context, 1)
-        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_ALBUM)
-        WidgetPrefs.setAlphaPercent(context, 70)
-        WidgetPrefs.setBgSaturationPercent(context, 130)
+        WidgetPrefs.setShowArtist(context, true)
+        val short = "ハルジオン"
+        val artist = "結束バンド"
+        applyNowPlaying(short, artist)
 
-        // まず「ドット無し」の比較用（1×3 と M3 2×2）。
-        UpdateState.save(context, UpdateCheckResult.UP_TO_DATE, now = 0L)
+        // ---- One UI: ぼかし弱 / 強、歌詞、白文字 / 黒文字、彩度 300% ----
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_ALBUM)
+        WidgetPrefs.setAlphaPercent(context, 100)
+        WidgetPrefs.setTransition(context, WidgetPrefs.TRANSITION_FADE)
+        WidgetPrefs.setBlurPercent(context, 20)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32-oneui-2x3-blur20")
+        WidgetPrefs.setBlurPercent(context, 95)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32-oneui-2x3-blur95")
+        WidgetPrefs.setBlurPercent(context, WidgetPrefs.DEFAULT_BLUR_PERCENT)
+        WidgetPrefs.setTextInk(context, WidgetPrefs.INK_WHITE)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32-oneui-2x3-white")
+        WidgetPrefs.setTextInk(context, WidgetPrefs.INK_BLACK)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32-oneui-2x3-black")
+        WidgetPrefs.setTextInk(context, WidgetPrefs.INK_AUTO)
+        WidgetPrefs.setBgSaturationPercent(context, 300)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32-oneui-2x3-sat300")
+        WidgetPrefs.setBgSaturationPercent(context, WidgetPrefs.DEFAULT_SATURATION_PERCENT)
+
+        // ---- 歌詞（2×3 は前・現在・次、2×2 は現在・次） ----
+        val lrc = """
+            [00:00.00]夢の中で君と
+            [00:06.00]手をつないで歩いた
+            [00:12.00]夜明けまでの距離を
+            [00:18.00]数えながら笑う
+            [00:24.00]忘れないように
+        """.trimIndent()
+        LyricsRepository.save(context, short, artist, lrc)
+        WidgetPrefs.setShowLyrics(context, true)
+        // 曲の途中（3行目のあたり）に進めておく。
+        NowPlaying.applyPlaybackState(
+            PlaybackState.Builder()
+                .setState(PlaybackState.STATE_PLAYING, 13_000L, 1f)
+                .build()
+        )
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32-oneui-2x3-lyrics")
+        render(context, WidgetUpdater.Style.ONE_UI, 3, "v32-oneui-2x2-lyrics")
+        WidgetPrefs.setTextInk(context, WidgetPrefs.INK_WHITE)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32-oneui-2x3-lyrics-white")
+        WidgetPrefs.setTextInk(context, WidgetPrefs.INK_AUTO)
+
+        // ---- Material 3: 歌詞・文字色・彩度 ----
         WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
         WidgetPrefs.setM3Container(context, M3Style.CONTAINER_CARD)
-        render(context, WidgetUpdater.Style.ONE_UI, 1, "v313-oneui-1x3-nodot")
-        render(context, WidgetUpdater.Style.M3, 3, "v313-m3-classic-2x2-nodot")
-
-        // 新しい版がある状態（v9.9.9）。
-        UpdateState.save(
-            context,
-            UpdateCheckResult(
-                UpdateInfo("v9.9.9", "9.9.9", "・テスト用の新しい版", "https://example.com/x"),
-                false
-            ),
-            now = System.currentTimeMillis()
-        )
-
-        // One UI: 全サイズ（ジャケ写ぼかし・濃さ70%）。
+        render(context, WidgetUpdater.Style.M3, 4, "v32-m3-2x3-lyrics")
+        render(context, WidgetUpdater.Style.M3, 3, "v32-m3-2x2-lyrics")
+        WidgetPrefs.setTextInk(context, WidgetPrefs.INK_WHITE)
+        render(context, WidgetUpdater.Style.M3, 4, "v32-m3-2x3-white")
+        WidgetPrefs.setTextInk(context, WidgetPrefs.INK_BLACK)
+        render(context, WidgetUpdater.Style.M3, 4, "v32-m3-2x3-black")
+        WidgetPrefs.setTextInk(context, WidgetPrefs.INK_AUTO)
+        WidgetPrefs.setM3BgSource(context, M3Background.ALBUM)
+        WidgetPrefs.setBgSaturationPercent(context, 300)
+        render(context, WidgetUpdater.Style.M3, 0, "v32-m3-1x2-sat300")
+        WidgetPrefs.setBgSaturationPercent(context, WidgetPrefs.DEFAULT_SATURATION_PERCENT)
+        WidgetPrefs.setM3BgSource(context, M3Background.DYNAMIC)
+        WidgetPrefs.setM3Design(context, M3Design.CIRCLE_ART)
+        render(context, WidgetUpdater.Style.M3, 3, "v32-m3-circleart-lyrics")
+        WidgetPrefs.setM3Design(context, M3Design.VINYL)
+        render(context, WidgetUpdater.Style.M3, 3, "v32-m3-vinyl-lyrics")
         WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
-        for (index in 0..5) {
-            val size = sizeName(context, WidgetUpdater.Style.ONE_UI, index)
-            render(context, WidgetUpdater.Style.ONE_UI, index, "v313-oneui-$size-dot")
-        }
-        // One UI: 標準（透明）の 1×3 と 2×2 も。
+        WidgetPrefs.setShowLyrics(context, false)
         WidgetPrefs.setBgMode(context, WidgetPrefs.BG_TRANSLUCENT)
         WidgetPrefs.setAlphaPercent(context, 0)
-        render(context, WidgetUpdater.Style.ONE_UI, 1, "v313-oneui-clear-1x3-dot")
-        render(context, WidgetUpdater.Style.ONE_UI, 3, "v313-oneui-clear-2x2-dot")
-        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_ALBUM)
-        WidgetPrefs.setAlphaPercent(context, 70)
-
-        // Material 3: 標準（1×2 / 1×3 / 1×4 / 2×2 / 2×3 / 2×4）。
-        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
-        WidgetPrefs.setM3Container(context, M3Style.CONTAINER_CARD)
-        for (index in 0..5) {
-            val size = sizeName(context, WidgetUpdater.Style.M3, index)
-            render(context, WidgetUpdater.Style.M3, index, "v313-m3-classic-$size-dot")
-        }
-        // 枠カプセルの 1×3 / 2×2 も（丸の内側にドットが収まる）。
-        WidgetPrefs.setM3Container(context, M3Style.CONTAINER_PILL)
-        render(context, WidgetUpdater.Style.M3, 1, "v313-m3-classic-pill-1x3-dot")
-        render(context, WidgetUpdater.Style.M3, 3, "v313-m3-classic-pill-2x2-dot")
-        WidgetPrefs.setM3Container(context, M3Style.CONTAINER_CARD)
-
-        // Material 3: canvas のスタイル（円形 1 / 円形 2 / レコード）。
-        for ((name, design) in listOf(
-            "circle" to M3Design.CIRCLE,
-            "circleart" to M3Design.CIRCLE_ART,
-            "vinyl" to M3Design.VINYL
-        )) {
-            WidgetPrefs.setM3Design(context, design)
-            render(context, WidgetUpdater.Style.M3, 3, "v313-m3-$name-2x2-dot")
-        }
-        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
-
-        // あとのテストに持ち越さない。
-        UpdateState.save(context, UpdateCheckResult.UP_TO_DATE, now = 0L)
     }
 
     /**
-     * v3.1.4: 強制アップデート中の案内カード（One UI / M3 共通の見た目）。
+     * v3.2-bate2: 歌詞のタイミング微調整と、彩度を落ち着かせた 300% の実寸プレビュー。
      *
-     * 1行（1×2 / 1×4）はカプセル、2行（2×2 / 2×4）はカード。ウィジェットと同じ
-     * レイアウトを実寸で描くので、文字の折り返しや余白をそのまま確認できる。
+     * `-Dwidget.render.out=/workspace/previews/music-widget-v3.2-bate2` で
+     * 指定したフォルダに PNG を書き出す。
      */
     @Test
-    fun renderV314LockCards() {
+    fun renderV32B2Checks() {
         val context: Context = RuntimeEnvironment.getApplication()
         WidgetPrefs.reset(context)
-        val info = UpdateInfo("v9.9.9", "9.9.9", "[必須]", "https://example.com/release")
-        renderLock(context, wide = true, 170f, 78f, "v314-lock-wide-1x2")
-        renderLock(context, wide = true, 340f, 78f, "v314-lock-wide-1x4")
-        renderLock(context, wide = false, 170f, 165f, "v314-lock-card-2x2")
-        renderLock(context, wide = false, 340f, 165f, "v314-lock-card-2x4")
-        assertEquals("アップデートが必要です", info.let { context.getString(R.string.lock_title) })
+        WidgetPrefs.setM3Color(context, M3Style.COLOR_ALBUM)
+        WidgetPrefs.setShowProgress(context, true)
+        WidgetPrefs.setTitleLines(context, 1)
+        WidgetPrefs.setShowArtist(context, true)
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_ALBUM)
+        WidgetPrefs.setAlphaPercent(context, 100)
+        val short = "ハルジオン"
+        val artist = "結束バンド"
+        applyNowPlaying(short, artist)
+
+        val lrc = """
+            [00:00.00]夢の中で君と
+            [00:06.00]手をつないで歩いた
+            [00:12.00]夜明けまでの距離を
+            [00:18.00]数えながら笑う
+            [00:24.00]忘れないように
+        """.trimIndent()
+        LyricsRepository.save(context, short, artist, lrc)
+        WidgetPrefs.setShowLyrics(context, true)
+        // 曲の途中（11 秒 = 2行目）に進める。
+        NowPlaying.applyPlaybackState(
+            PlaybackState.Builder()
+                .setState(PlaybackState.STATE_PLAYING, 11_000L, 1f)
+                .build()
+        )
+
+        // ---- タイミング微調整（0 と −2.0 秒で行が1つ先へ） ----
+        WidgetPrefs.setLyricOffsetTenths(context, 0)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32b2-oneui-2x3-lyrics-offset0")
+        render(context, WidgetUpdater.Style.M3, 4, "v32b2-m3-2x3-lyrics-offset0")
+        WidgetPrefs.setLyricOffsetTenths(context, -20)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32b2-oneui-2x3-lyrics-early2s")
+        WidgetPrefs.setLyricOffsetTenths(context, 0)
+
+        // ---- 彩度 300%（v3.2-bate2 は 4.6 倍。蛍光に飛ばない上限） ----
+        WidgetPrefs.setBgSaturationPercent(context, 300)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32b2-oneui-2x3-sat300")
+        WidgetPrefs.setBgSaturationPercent(context, 200)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32b2-oneui-2x3-sat200")
+        WidgetPrefs.setM3BgSource(context, M3Background.ALBUM)
+        WidgetPrefs.setBgSaturationPercent(context, 300)
+        render(context, WidgetUpdater.Style.M3, 4, "v32b2-m3-2x3-sat300")
+        WidgetPrefs.setM3BgSource(context, M3Background.DYNAMIC)
+        WidgetPrefs.setBgSaturationPercent(context, WidgetPrefs.DEFAULT_SATURATION_PERCENT)
+
+        // ---- 歌詞なしの基準（遷移以外の見た目は bate1 と同じことの確認） ----
+        WidgetPrefs.setShowLyrics(context, false)
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32b2-oneui-2x3-plain")
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_TRANSLUCENT)
+        WidgetPrefs.setAlphaPercent(context, 0)
     }
 
-    private fun renderLock(
-        context: Context,
-        wide: Boolean,
-        widthDp: Float,
-        heightDp: Float,
-        name: String
-    ) {
-        val density = context.resources.displayMetrics.density
-        val w = (widthDp * density).toInt()
-        val h = (heightDp * density).toInt()
-        val layout = if (wide) R.layout.widget_locked_wide else R.layout.widget_locked
-        val parent = FrameLayout(context)
-        val view = LayoutInflater.from(context).inflate(layout, parent, false)
-        parent.addView(view, FrameLayout.LayoutParams(w, h))
-        parent.measure(
-            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+    /**
+     * v3.2-bate3: 今回直した「円形 1 / 円形 2 / レコードの歌詞」「One UI 2×2＋歌詞」
+     * 「1×3 / 1×4」の実寸プレビュー。
+     *
+     * `-Dwidget.render.out=/workspace/previews/music-widget-v3.2-bate3` で PNG を書き出す。
+     */
+    @Test
+    fun renderV32B3Checks() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        WidgetPrefs.reset(context)
+        WidgetPrefs.setM3Color(context, M3Style.COLOR_ALBUM)
+        WidgetPrefs.setShowProgress(context, true)
+        WidgetPrefs.setTitleLines(context, 1)
+        WidgetPrefs.setShowArtist(context, true)
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_ALBUM)
+        WidgetPrefs.setAlphaPercent(context, 100)
+        val short = "ハルジオン"
+        val artist = "結束バンド"
+        applyNowPlaying(short, artist)
+
+        val lrc = """
+            [00:00.00]夢の中で君と
+            [00:06.00]手をつないで歩いた
+            [00:12.00]夜明けまでの距離を
+            [00:18.00]数えながら笑う
+            [00:24.00]忘れないように
+        """.trimIndent()
+        LyricsRepository.save(context, short, artist, lrc)
+        NowPlaying.applyPlaybackState(
+            PlaybackState.Builder()
+                .setState(PlaybackState.STATE_PLAYING, 13_000L, 1f)
+                .build()
         )
-        parent.layout(0, 0, w, h)
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        // ホーム画面の壁紙の代わり（前のプレビューと同じ灰色）。
-        canvas.drawColor(Color.rgb(52, 58, 68))
-        parent.draw(canvas)
-        FileOutputStream(File(outDir, "$name.png")).use {
-            out.compress(Bitmap.CompressFormat.PNG, 100, it)
+
+        // ---- 歌詞 OFF（レイアウトの基準） ----
+        WidgetPrefs.setShowLyrics(context, false)
+        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
+        WidgetPrefs.setM3Container(context, M3Style.CONTAINER_CARD)
+        render(context, WidgetUpdater.Style.ONE_UI, 3, "v32b3-oneui-2x2-nolyrics")
+        render(context, WidgetUpdater.Style.ONE_UI, 1, "v32b3-oneui-1x3-nolyrics")
+        render(context, WidgetUpdater.Style.ONE_UI, 2, "v32b3-oneui-1x4-nolyrics")
+
+        // ---- 歌詞 ON：One UI 2×2 は専用レイアウト（52dp ジャケ・34dp ボタン） ----
+        WidgetPrefs.setShowLyrics(context, true)
+        render(context, WidgetUpdater.Style.ONE_UI, 3, "v32b3-oneui-2x2-lyrics")
+        render(context, WidgetUpdater.Style.M3, 3, "v32b3-m3-2x2-lyrics")
+
+        // ---- Material 3 の 3スタイル（キャンバス内の歌詞） ----
+        WidgetPrefs.setM3Design(context, M3Design.CIRCLE)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b3-m3-circle-1-lyrics")
+        WidgetPrefs.setM3Design(context, M3Design.CIRCLE_ART)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b3-m3-circle-2-lyrics")
+        WidgetPrefs.setM3Design(context, M3Design.VINYL)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b3-m3-vinyl-lyrics")
+
+        // ---- 歌詞 OFF の同じ3スタイル（歌詞の場所だけが変わることの確認） ----
+        WidgetPrefs.setShowLyrics(context, false)
+        WidgetPrefs.setM3Design(context, M3Design.CIRCLE)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b3-m3-circle-1-nolyrics")
+        WidgetPrefs.setM3Design(context, M3Design.CIRCLE_ART)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b3-m3-circle-2-nolyrics")
+        WidgetPrefs.setM3Design(context, M3Design.VINYL)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b3-m3-vinyl-nolyrics")
+        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_TRANSLUCENT)
+        WidgetPrefs.setAlphaPercent(context, 0)
+    }
+
+    /**
+     * v3.2-bate4: 修正後の歌詞表示・アプリアイコン（β バッジ）、標準フェードの
+     * キャプチャ（実セル寸法）の実寸プレビュー。
+     *
+     * `-Dwidget.render.out=/workspace/previews/music-widget-v3.2-bate4` で書き出す。
+     */
+    @Test
+    fun renderV32B4Checks() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        WidgetPrefs.reset(context)
+        WidgetPrefs.setM3Color(context, M3Style.COLOR_ALBUM)
+        WidgetPrefs.setShowProgress(context, true)
+        WidgetPrefs.setTitleLines(context, 1)
+        WidgetPrefs.setShowArtist(context, true)
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_ALBUM)
+        WidgetPrefs.setAlphaPercent(context, 100)
+        val short = "ハルジオン"
+        val artist = "結束バンド"
+        applyNowPlaying(short, artist)
+
+        val lrc = """
+            [00:00.00]夢の中で君と
+            [00:06.00]手をつないで歩いた
+            [00:12.00]夜明けまでの距離を
+            [00:18.00]数えながら笑う
+            [00:24.00]忘れないように
+        """.trimIndent()
+        LyricsRepository.save(context, short, artist, lrc)
+        WidgetPrefs.setShowLyrics(context, true)
+        NowPlaying.applyPlaybackState(
+            PlaybackState.Builder()
+                .setState(PlaybackState.STATE_PLAYING, 13_000L, 1f)
+                .build()
+        )
+
+        // ---- 歌詞：One UI 2×2（専用レイアウト）と M3 の3スタイル ----
+        render(context, WidgetUpdater.Style.ONE_UI, 3, "v32b4-oneui-2x2-lyrics")
+        render(context, WidgetUpdater.Style.M3, 3, "v32b4-m3-2x2-lyrics")
+        WidgetPrefs.setM3Design(context, M3Design.CIRCLE)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b4-m3-circle-1-lyrics")
+        WidgetPrefs.setM3Design(context, M3Design.CIRCLE_ART)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b4-m3-circle-2-lyrics")
+        WidgetPrefs.setM3Design(context, M3Design.VINYL)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b4-m3-vinyl-lyrics")
+        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
+
+        // ---- 標準フェードの「前の絵」: 実際のセル（170×185dp）で撮ったもの ----
+        WidgetPrefs.setTransition(context, WidgetPrefs.TRANSITION_FADE)
+        val options = android.os.Bundle().apply {
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 170)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 185)
+        }
+        val style = WidgetUpdater.Style.ONE_UI
+        val variant = WidgetUpdater.variantFor(options, WidgetUpdater.variants(style))
+        val frame = WidgetTransition.capture(
+            context,
+            WidgetUpdater.boundViews(context, style, variant, null, 170f to 185f),
+            170f,
+            185f
+        )
+        frame?.let {
+            FileOutputStream(File(outDir, "v32b4-fade-frame-170x185.png")).use { out ->
+                it.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+        }
+        WidgetPrefs.setTransition(context, WidgetPrefs.TRANSITION_FADE)
+
+        // ---- アプリアイコン（β バッジ）----
+        renderAppIcon(context, "v32b4-app-icon.png")
+
+        WidgetPrefs.setShowLyrics(context, false)
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_TRANSLUCENT)
+        WidgetPrefs.setAlphaPercent(context, 0)
+    }
+
+    /**
+     * v3.2-bate4: ランチャーに出るアプリアイコン（背景色＋アダプティブの前景）を
+     * 丸いマスクで実寸描いて、右下の β バッジを確認できるようにする。
+     */
+    private fun renderAppIcon(context: Context, name: String) {
+        val size = 432
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val rect = android.graphics.RectF(0f, 0f, size.toFloat(), size.toFloat())
+        val round = android.graphics.Path().apply {
+            addRoundRect(rect, size * 0.22f, size * 0.22f, android.graphics.Path.Direction.CW)
+        }
+        canvas.save()
+        canvas.clipPath(round)
+        canvas.drawColor(context.getColor(R.color.ic_launcher_background))
+        context.getDrawable(R.drawable.ic_launcher_foreground)?.let {
+            it.setBounds(0, 0, size, size)
+            it.draw(canvas)
+        }
+        canvas.restore()
+        FileOutputStream(File(outDir, name)).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
     }
 
@@ -773,6 +960,62 @@ class WidgetRenderTest {
     private fun sizeName(context: Context, style: WidgetUpdater.Style, index: Int): String {
         val spec = WidgetUpdater.previewSpec(context, style, index)
         return "${spec.widthDp.toInt()}x${spec.heightDp.toInt()}"
+    }
+
+    /**
+     * v3.2-bate5: 長い歌詞の「…」省略対策（最大2行折り返し）の実寸プレビュー。
+     *
+     * `-Dwidget.render.out=/workspace/previews/music-widget-v3.2-bate5` で書き出す。
+     */
+    @Test
+    fun renderV32B5Checks() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        WidgetPrefs.reset(context)
+        WidgetPrefs.setM3Color(context, M3Style.COLOR_ALBUM)
+        WidgetPrefs.setShowProgress(context, true)
+        WidgetPrefs.setTitleLines(context, 1)
+        WidgetPrefs.setShowArtist(context, true)
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_ALBUM)
+        WidgetPrefs.setAlphaPercent(context, 100)
+        WidgetPrefs.setFadeEnabled(context, true)
+        WidgetPrefs.setFadeDurationMs(context, 500)
+        val short = "ハルジオン"
+        val artist = "結束バンド"
+        applyNowPlaying(short, artist)
+
+        // 2×2 でも折り返しが要る、長い現在の行。
+        val lrc = """
+            [00:00.00]夢の中で君と
+            [00:10.00]君の名前を何度も呼んだ夜の向こう側で
+            [00:20.00]数えながら笑う
+            [00:30.00]忘れないように
+        """.trimIndent()
+        LyricsRepository.save(context, short, artist, lrc)
+        WidgetPrefs.setShowLyrics(context, true)
+        NowPlaying.applyPlaybackState(
+            PlaybackState.Builder()
+                .setState(PlaybackState.STATE_PLAYING, 12_000L, 1f)
+                .build()
+        )
+
+        // One UI: 2×2（専用レイアウト）と 2×3・2×4
+        render(context, WidgetUpdater.Style.ONE_UI, 3, "v32b5-oneui-2x2-long-lyric")
+        render(context, WidgetUpdater.Style.ONE_UI, 4, "v32b5-oneui-2x3-long-lyric")
+        render(context, WidgetUpdater.Style.ONE_UI, 5, "v32b5-oneui-2x4-long-lyric")
+
+        // Material 3: 標準・円形1・円形2・レコード
+        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b5-m3-2x2-long-lyric")
+        WidgetPrefs.setM3Design(context, M3Design.CIRCLE)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b5-m3-circle-1-long-lyric")
+        WidgetPrefs.setM3Design(context, M3Design.CIRCLE_ART)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b5-m3-circle-2-long-lyric")
+        WidgetPrefs.setM3Design(context, M3Design.VINYL)
+        render(context, WidgetUpdater.Style.M3, 3, "v32b5-m3-vinyl-long-lyric")
+        WidgetPrefs.setM3Design(context, M3Design.CLASSIC)
+        WidgetPrefs.setShowLyrics(context, false)
+        WidgetPrefs.setBgMode(context, WidgetPrefs.BG_TRANSLUCENT)
+        WidgetPrefs.setAlphaPercent(context, 0)
     }
 
     private fun render(context: Context, style: WidgetUpdater.Style, index: Int, name: String) {

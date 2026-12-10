@@ -1,20 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- v2.1-beta2: アプリ内アップデートを廃止したので、REQUEST_INSTALL_PACKAGES
-         （＝Play プロテクトに警告される原因）は持ちません。
-         v3.1.2: 最新版チェックのためだけに INTERNET を使います。
-         曲情報は MediaSession（通知へのアクセス）から読むだけで、
-         曲名・設定などを外部へ送ることはありません（GET は GitHub の
-         リリース情報を読むだけ）。
-         アプリ内インストールはしないので REQUEST_INSTALL_PACKAGES は
-         追加しません。 -->
+    <!-- v2.1-beta2: アプリ内アップデートを廃止したので REQUEST_INSTALL_PACKAGES は
+         持ちません。v3.2 で歌詞表示（v3.2-bate13 以降は LRCLIB のみ）のために
+         INTERNET だけを戻した。曲情報は引き続き MediaSession（通知へのアクセス）から読む。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- v3.1.4: 新しい版が公開されたことを通知で知らせるために使います
-         （Android 13 以上。初回起動時に一度だけ許可を聞きます）。
-         通知の中身は「新しい版の番号」とリリースノートの要約だけで、
-         曲名・設定などは含めません。 -->
+    <!-- v3.1.4 移植: 新しい版が公開されたことを通知で知らせる（Android 13+）。
+         初回起動で一度だけ許可を聞き、断られてもほかの機能はそのまま動く。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Android 11+ package visibility: needed for getLaunchIntentForPackage()
@@ -33,7 +26,10 @@
 
     <application
         android:name=".WidgetApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -44,8 +40,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:label="@string/app_name"
-            android:launchMode="singleTop">
+            android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -89,6 +84,18 @@
         <receiver
             android:name=".MediaActionReceiver"
             android:exported="false" />
+
+        <!-- v3.2-bate9: Music Now の共有カード（PNG）を共有シートへ渡すための
+             FileProvider。cacheDir/share の下だけを、読み取り専用で公開する。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <service
             android:name=".MusicNotificationListener"

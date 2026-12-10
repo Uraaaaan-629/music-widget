@@ -1,8 +1,13 @@
 package com.musicwidget.app
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -16,9 +21,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 
 /**
  * v3.1.1: 「Music Widget v3.1.1 に更新しました」のお知らせ。
@@ -73,20 +75,16 @@ fun UpdateNoticeDialog() {
         onDismissRequest = { show = false },
         title = {
             Text(
-                stringRes(R.string.update_dialog_title, BuildConfig.VERSION_NAME),
+                // v3.2: タイトルも **太字** を安全に太字表示にする。
+                BoldText.annotated(stringRes(R.string.update_dialog_title)),
                 style = MaterialTheme.typography.titleLarge
             )
         },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                // v3.2: update_dialog_body は空（表示しない）。変更点だけを出す。
                 Text(
-                    stringRes(R.string.update_dialog_body),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    stringRes(R.string.update_314_changes),
+                    BoldText.annotated(stringRes(R.string.update_32_changes)),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -100,15 +98,121 @@ fun UpdateNoticeDialog() {
     )
 }
 
+// ------------------------------------------------------- v3.1.3 移植: 更新確認 --
+
+/** v3.1.2: 「新しいバージョン vX が利用可能です」＋リリースノートの概要。 */
+@Composable
+fun UpdateAvailableDialog(
+    update: UpdateInfo,
+    currentVersion: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val summary = remember(update.body) { UpdateChecker.summary(update.body) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                stringRes(R.string.update_available_title, update.versionName),
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    stringRes(R.string.update_available_current, currentVersion),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (summary.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        // v3.2: リリースノートの **太字** だけを安全に太字表示。
+                        BoldText.annotated(summary),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                // リリースページはブラウザで開く（アプリ内でダウンロードはしない）。
+                val opened = runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.htmlUrl)))
+                }.isSuccess
+                if (!opened) {
+                    Toast.makeText(context, R.string.update_open_failed, Toast.LENGTH_SHORT).show()
+                }
+                onDismiss()
+            }) {
+                Text(stringRes(R.string.update_open_github))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringRes(R.string.update_close))
+            }
+        }
+    )
+}
+
+/** v3.1.2: 最新版のとき・確認できなかったときに出す、いまのバージョンのダイアログ。 */
+@Composable
+fun VersionInfoDialog(
+    state: AppState,
+    onOpenUpdate: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val update = state.update
+    // 確認中に結果が出たら「更新があります」に切り替わる（そのまま押せる）。
+    if (update != null) {
+        LaunchedEffect(Unit) { onOpenUpdate() }
+        return
+    }
+    val checking = state.updateChecking
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                stringRes(R.string.status_version, BuildConfig.VERSION_NAME),
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Text(
+                when {
+                    checking -> stringRes(R.string.update_checking)
+                    state.updateCheckFailed -> stringRes(R.string.update_check_failed)
+                    else -> stringRes(R.string.update_latest)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { state.checkForUpdates() },
+                enabled = !checking
+            ) {
+                Text(stringRes(R.string.update_check_again))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringRes(R.string.update_close))
+            }
+        }
+    )
+}
+
 /**
- * v3.1.4: 強制アップデートのお知らせ（キャンセル不可）。
+ * v3.1.4 移植: 強制アップデートのお知らせ（キャンセル不可）。
  *
  * リリースノートの `[必須]` / `[min: ...]` が当てはまるときだけ出る。
- *  - 外側をタップしても、戻るキーを押しても閉じない（[onDismissRequest] が何もしない）。
- *  - 閉じるボタンは無く、「アップデートする」でリリースページをブラウザで開く。
- *  - 開いたあともアプリに戻るとこのダイアログが残るので、ついでに設定を
- *    いじって「あとで」とはできない（それが「強制」の意味）。新しい APK を
- *    入れて版が上がれば、条件が外れて自然に消える。
+ * 外側タップ・戻るキーでも閉じない。新しい APK を入れて版が上がれば条件が
+ * 外れて自然に消える。
  */
 @Composable
 fun ForcedUpdateDialog(state: AppState) {
@@ -124,12 +228,24 @@ fun ForcedUpdateDialog(state: AppState) {
             )
         },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     stringRes(R.string.forced_body, forced.versionName),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                // v3.2: なぜ更新が必要かをリリースノートから示す（**太字** は
+                // 安全なパースで太字にする）。
+                val forcedSummary = remember(forced.body) { UpdateChecker.summary(forced.body) }
+                if (forcedSummary.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        BoldText.annotated(forcedSummary),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 Text(
                     stringRes(R.string.forced_current, BuildConfig.VERSION_NAME),

@@ -25,6 +25,9 @@ object WidgetPrefs {
     private const val KEY_ONEUI_TEXTURE = "oneui_texture"
     private const val KEY_ONEUI_TONE = "oneui_tone"
     private const val KEY_GLASS_RIM = "glass_rim"
+
+    /** v3.2-bate6: One UI のシェイプ（標準 / リーフA / リーフB / 右上しずく / 左上しずく / まる）。 */
+    private const val KEY_ONEUI_SHAPE = "oneui_shape"
     private const val KEY_M3_COLOR = "m3_color"
     private const val KEY_M3_CONTAINER = "m3_container"
     private const val KEY_M3_ART_SHAPE = "m3_art_shape"
@@ -54,6 +57,32 @@ object WidgetPrefs {
      *「v3.1.1 に更新しました」を一度だけ出すために使う（[UpdateNotice]）。
      */
     private const val KEY_LAST_SEEN_VERSION = "last_seen_version_code"
+
+    /** v3.2: 文字色モード（自動 / 白 / 黒）。One UI・M3 の全スタイルに効く。 */
+    private const val KEY_TEXT_INK = "text_ink"
+
+    /** v3.2: 曲が変わったときの背景・ジャケ写の切り替え方（なし / 段階 / 標準フェード）。 */
+    private const val KEY_TRANSITION = "bg_transition"
+
+    /** v3.2: One UI ジャケ写ぼかしのぼかし具合（0..100、既定 65）。 */
+    private const val KEY_BLUR_STRENGTH = "album_blur_strength"
+
+    /** v3.2: ウィジェットに歌詞を出すか。 */
+    private const val KEY_SHOW_LYRICS = "show_lyrics"
+
+    /** v3.2-bate6: フェード切り替えの速さ（ミリ秒。400 / 700 / 1000）。 */
+    private const val KEY_FADE_MS = "fade_duration_ms"
+
+    /** v3.2-bate2: 歌詞のタイミング微調整（0.1 秒単位、-20..20）。 */
+    private const val KEY_LYRIC_OFFSET = "lyric_offset_tenths"
+
+    /** v3.2-bate13: at Music の集計 ON / OFF（既定 ON）。 */
+    private const val KEY_AT_MUSIC_ENABLED = "at_music_enabled"
+
+    /**
+     * v3.2-bate8: 歌詞の行が変わったときの切り替えアニメ（既定 ON）。
+     * 標準の ViewFlipper で、下から上へ短くスライド＋フェードする。
+     */
 
     /** No background: the wallpaper shows through. */
     const val BG_TRANSPARENT = "transparent"
@@ -254,6 +283,25 @@ object WidgetPrefs {
         prefs(context).edit().putString(KEY_ONEUI_TONE, value).apply()
     }
 
+    /**
+     * v3.2-bate13: One UI の「形」は廃止した（本人の「形は廃止で」）。
+     *
+     * 描画側がここだけを見るので、常に [OneUiShape.STANDARD]（2行は24dp角丸、
+     * 1行はピル）を返す。旧バージョンが保存したリーフ・しずく・まるが残って
+     * いても、標準として扱い、保存値も標準へ揃える。
+     */
+    fun oneUiShape(context: Context): String {
+        val store = prefs(context)
+        if (store.getString(KEY_ONEUI_SHAPE, OneUiShape.STANDARD) != OneUiShape.STANDARD) {
+            store.edit().putString(KEY_ONEUI_SHAPE, OneUiShape.STANDARD).apply()
+        }
+        return OneUiShape.STANDARD
+    }
+
+    fun setOneUiShape(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_ONEUI_SHAPE, OneUiShape.STANDARD).apply()
+    }
+
     /** ガラスのフチ線: the crisp 1dp border around the glass surface. */
     fun glassRim(context: Context): Boolean =
         prefs(context).getBoolean(KEY_GLASS_RIM, true)
@@ -304,7 +352,7 @@ object WidgetPrefs {
     /**
      * Shape of the One UI background layer:
      *  1 row  -> perfect capsule (radius = half the height)
-     *  2 rows -> 36dp squircle card
+     *  2 rows -> 24dp squircle card（v3.2-bate7）
      * (Material 3 picks its container through [m3Container].)
      */
     fun bgDrawable(capsule: Boolean): Int =
@@ -334,25 +382,43 @@ object WidgetPrefs {
         prefs(context).edit().putString(KEY_M3_CONTAINER, value).apply()
     }
 
-    /** ジャケ写の形: 丸 / 角丸 / スクエア */
+    /**
+     * ジャケットの形: 丸 / 角丸 / スクエア。
+     *
+     * v3.2-bate13: スカラップ（花形）は削除した。保存値がスカラップだった
+     * 場合はラウンデッド（角丸）へ戻す。
+     */
     fun m3ArtShape(context: Context): String {
         val stored = prefs(context).getString(KEY_M3_ART_SHAPE, M3Style.ART_SQUIRCLE)
+        if (stored == M3Style.ART_SCALLOP) {
+            prefs(context).edit().putString(KEY_M3_ART_SHAPE, M3Style.ART_SQUIRCLE).apply()
+            return M3Style.ART_SQUIRCLE
+        }
         return if (stored != null && M3Style.ART_SHAPES.contains(stored)) stored else M3Style.ART_SQUIRCLE
     }
 
     fun setM3ArtShape(context: Context, value: String) {
-        if (!M3Style.ART_SHAPES.contains(value)) return
+        if (!M3Style.ART_SHAPES.contains(value) || value == M3Style.ART_SCALLOP) return
         prefs(context).edit().putString(KEY_M3_ART_SHAPE, value).apply()
     }
 
-    /** ボタンの枠: 丸 / 角丸 / スクエア */
+    /**
+     * ボタンの枠: 丸 / 角丸 / スクエア。
+     *
+     * v3.2-bate13: スカラップ（花形）は削除。保存値がスカラップだった場合は
+     * ラウンデッドへ戻す。
+     */
     fun m3ButtonShape(context: Context): String {
         val stored = prefs(context).getString(KEY_M3_BUTTON_SHAPE, M3Style.BUTTON_ROUND)
+        if (stored == M3Style.BUTTON_SCALLOP) {
+            prefs(context).edit().putString(KEY_M3_BUTTON_SHAPE, M3Style.BUTTON_ROUND).apply()
+            return M3Style.BUTTON_ROUND
+        }
         return if (stored != null && M3Style.BUTTON_SHAPES.contains(stored)) stored else M3Style.BUTTON_ROUND
     }
 
     fun setM3ButtonShape(context: Context, value: String) {
-        if (!M3Style.BUTTON_SHAPES.contains(value)) return
+        if (!M3Style.BUTTON_SHAPES.contains(value) || value == M3Style.BUTTON_SCALLOP) return
         prefs(context).edit().putString(KEY_M3_BUTTON_SHAPE, value).apply()
     }
 
@@ -379,7 +445,7 @@ object WidgetPrefs {
 
     // -------------------------------------------------- 背景の彩度 --
 
-    /** 彩度の初期値: 130%（これまでの見た目。100% は素のジャケ写の色）。 */
+    /** 彩度の初期値: 130%（倍率は約 1.75。素のジャケ写 100% より少し色を起こす）。 */
     const val DEFAULT_SATURATION_PERCENT = 130
 
     /** 彩度スライダーの範囲（0 = モノクロ、300 = かなりビビッド）。 */
@@ -402,13 +468,20 @@ object WidgetPrefs {
     /**
      * 彩度スライダーの値 → `ColorMatrix.setSaturation()` に渡す倍率。
      *
-     * 0% → 0（モノクロ）、100% → 1.2、130% → 1.56（v2.1-beta3.0.4 までの
-     * 1.55 と同じ）、300% → 3.6 まで上げられる（v3.1-beta5 で上限を 300% へ）。
-     * 1.0 を超える側できれいに鮮やかになるので、上限を高くとってある。
+     * v3.2: 「300% にしても薄い」という指摘を受けて、上側を大きく広げた。
+     * v3.2-bate2: 300% の 6.7 倍はカラフルなジャケ写で蛍光色に飛びすぎた
+     *   （本人の実機動画）ので、全体を落ち着かせた。
+     *   0% → 0（モノクロ）
+     *   100% → 1.25（ジャケ写の色を少しだけ起こす）
+     *   300% → 4.6（鮮やかだけど破綻しない上限）
      */
     fun saturationFactor(percent: Int): Float {
         val p = percent.coerceIn(SATURATION_RANGE.first, SATURATION_RANGE.last)
-        return p * 0.012f
+        return if (p <= 100) {
+            p / 100f * 1.25f
+        } else {
+            1.25f + (p - 100) / 200f * (4.6f - 1.25f)
+        }
     }
 
     // ------------------------------------------------- v3.1 M3 スタイル --
@@ -516,6 +589,7 @@ object WidgetPrefs {
             .putString(KEY_ONEUI_TEXTURE, GlassStyle.TEXTURE_GLASS)
             .putString(KEY_ONEUI_TONE, GlassStyle.TONE_AUTO)
             .putBoolean(KEY_GLASS_RIM, true)
+            .putString(KEY_ONEUI_SHAPE, OneUiShape.STANDARD)
             .putString(KEY_M3_COLOR, M3Style.COLOR_DYNAMIC)
             .putString(KEY_M3_CONTAINER, M3Style.CONTAINER_CARD)
             .putString(KEY_M3_ART_SHAPE, M3Style.ART_SQUIRCLE)
@@ -527,6 +601,17 @@ object WidgetPrefs {
             .putString(KEY_M3_DESIGN, M3Design.CLASSIC)
             .putString(KEY_M3_BG, M3Background.DYNAMIC)
             .putInt(KEY_M3_MANUAL, M3Background.DEFAULT_MANUAL)
+            // v3.2: 文字色・切り替え・ぼかし具合・歌詞も初期値へ。
+            .putString(KEY_TEXT_INK, INK_AUTO)
+            .putString(KEY_TRANSITION, TRANSITION_NONE)
+            .putInt(KEY_BLUR_STRENGTH, DEFAULT_BLUR_PERCENT)
+            .putBoolean(KEY_SHOW_LYRICS, false)
+            .putInt(KEY_LYRIC_OFFSET, 0)
+            // v3.2-bate14: at Music の初期値は OFF（新規インストールと同じ）。
+            // 既存利用者の移行は [atMusicEnabled] が面倒を見る。
+            .putBoolean(KEY_AT_MUSIC_ENABLED, false)
+            // v3.2-bate5: フェードは既定の 0.5 秒。
+            .putInt(KEY_FADE_MS, FADE_DEFAULT_MS)
             .remove(KEY_ENABLED_PLAYERS)
             .apply()
     }
@@ -540,6 +625,219 @@ object WidgetPrefs {
     fun setLastSeenVersionCode(context: Context, versionCode: Int) {
         prefs(context).edit().putInt(KEY_LAST_SEEN_VERSION, versionCode).apply()
     }
+
+    // ------------------------------------------------------- v3.2 文字色 --
+
+    /** 文字色: 背景に合わせて自動で決める（これまでどおり）。 */
+    const val INK_AUTO = "auto"
+
+    /** 文字色: どの背景でも白。 */
+    const val INK_WHITE = "white"
+
+    /** 文字色: どの背景でも黒。 */
+    const val INK_BLACK = "black"
+
+    val INK_MODES = listOf(INK_AUTO, INK_WHITE, INK_BLACK)
+
+    fun textInk(context: Context): String {
+        val stored = prefs(context).getString(KEY_TEXT_INK, INK_AUTO)
+        return if (stored != null && INK_MODES.contains(stored)) stored else INK_AUTO
+    }
+
+    fun setTextInk(context: Context, value: String) {
+        if (!INK_MODES.contains(value)) return
+        prefs(context).edit().putString(KEY_TEXT_INK, value).apply()
+    }
+
+    /**
+     * v3.2: 強制的に使う文字・アイコンの色（null = 自動判定）。
+     * One UI も Material 3 も、キャンバス描画もこの1か所を見る。
+     */
+    fun forcedInk(context: Context): Int? = when (textInk(context)) {
+        INK_WHITE -> 0xFFFFFFFF.toInt()
+        INK_BLACK -> 0xFF17171C.toInt()
+        else -> null
+    }
+
+    // ------------------------------------------------------ v3.2 切り替え --
+
+    /** 曲が変わったときの切り替え方: なし（これまでどおり即時）。 */
+    const val TRANSITION_NONE = "none"
+
+    /** 前後の絵を ViewFlipper のフェードで切り替える（速さは [fadeDurationMs]）。 */
+    const val TRANSITION_FADE = "fade"
+
+    /**
+     * v3.2-bate5: 廃止した「段階クロスフェード」の旧保存値。
+     *
+     * 読み込み時にだけ使い、見つけたら「フェード ON」として保存し直す
+     * （[transition]）。設定画面から新しく保存されることはない。
+     */
+    private const val TRANSITION_STEPS_LEGACY = "steps"
+
+    val TRANSITIONS = listOf(TRANSITION_NONE, TRANSITION_FADE)
+
+    /**
+     * v3.2-bate5: 曲が変わったときの切り替え方。
+     *
+     * 「段階クロスフェード」は廃止した。旧バージョンが保存した `steps` は
+     * その場で `fade` に読み替えて保存する（本人の指定どおり、STEPS だった
+     * ときは FADE 扱いにフォールバック）。
+     */
+    fun transition(context: Context): String {
+        val stored = prefs(context).getString(KEY_TRANSITION, TRANSITION_NONE)
+        if (stored == TRANSITION_STEPS_LEGACY) {
+            prefs(context).edit().putString(KEY_TRANSITION, TRANSITION_FADE).apply()
+            return TRANSITION_FADE
+        }
+        return if (stored != null && TRANSITIONS.contains(stored)) stored else TRANSITION_NONE
+    }
+
+    fun setTransition(context: Context, value: String) {
+        val normalized = if (value == TRANSITION_STEPS_LEGACY) TRANSITION_FADE else value
+        if (!TRANSITIONS.contains(normalized)) return
+        prefs(context).edit().putString(KEY_TRANSITION, normalized).apply()
+    }
+
+    /** v3.2-bate5: 「フェード切り替え」スイッチが ON か。 */
+    fun fadeEnabled(context: Context): Boolean = transition(context) == TRANSITION_FADE
+
+    /**
+     * v3.2-bate13: at Music の集計 ON / OFF。
+     *
+     * OFF のあいだは [MusicNowRepository.observe] を呼ばないだけで、保存済みの
+     * 集計は消さない（本人の「過去の保存データは消さない」）。
+     *
+     * v3.2-bate14: 初期値を **OFF** にした（再生履歴を勝手に集めない）。
+     * ただし、キーが無い旧バージョンから更新した利用者は、すでに集計があるなら
+     * ON を維持する（黙って集計が止まらないように）。新規インストールと
+     * 完全初期化のあとは OFF（[reset] が false を書く）。
+     */
+    fun atMusicEnabled(context: Context): Boolean {
+        val store = prefs(context)
+        if (store.contains(KEY_AT_MUSIC_ENABLED)) {
+            return store.getBoolean(KEY_AT_MUSIC_ENABLED, false)
+        }
+        // 未設定: 旧バージョンからの更新か、新規インストール。
+        val existing = MusicNowRepository.hasStoredData(context)
+        store.edit().putBoolean(KEY_AT_MUSIC_ENABLED, existing).apply()
+        return existing
+    }
+
+    fun setAtMusicEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AT_MUSIC_ENABLED, enabled).apply()
+    }
+
+    fun setFadeEnabled(context: Context, enabled: Boolean) {
+        setTransition(context, if (enabled) TRANSITION_FADE else TRANSITION_NONE)
+    }
+
+    /**
+     * v3.2-bate13: フェード全体の長さ。本人の「アニメーションが長い」「fps が
+     * 出ていない」を受けて、0.7 秒 → **0.38 秒** に短縮した。
+     *
+     * v3.2-bate15: さらに **0.27 秒** へ。中間フレームは 2 枚（3枚から減らすと
+     * One UI Home に間引かれにくい）、90ms 間隔 × 2枚 + 最後の実物更新（3つ目）
+     * ＝およそ 0.27 秒。溶け方は ease-out quad のままで、パッと切り替わらない。
+     * 旧バージョンが保存した速さ（300 / 400 / 500 / 700 / 800 / 1000）は、
+     * 読み込み時に 0.27 秒へ寄せて保存し直す。
+     */
+    const val FADE_DEFAULT_MS = 270
+
+    /** フェードの速さ（ミリ秒）。速さの選択は無いので常に [FADE_DEFAULT_MS]。 */
+    fun fadeDurationMs(context: Context): Int {
+        val store = prefs(context)
+        if (store.getInt(KEY_FADE_MS, FADE_DEFAULT_MS) != FADE_DEFAULT_MS) {
+            store.edit().putInt(KEY_FADE_MS, FADE_DEFAULT_MS).apply()
+        }
+        return FADE_DEFAULT_MS
+    }
+
+    /**
+     * 旧バージョンの呼び出しとの互換用。渡された値に関係なく 0.27 秒で保存する
+     * （速さの選択 UI はもう無い）。
+     */
+    fun setFadeDurationMs(context: Context, durationMs: Int) {
+        prefs(context).edit().putInt(KEY_FADE_MS, FADE_DEFAULT_MS).apply()
+    }
+
+    // -------------------------------------------------------- v3.2 ぼかし --
+
+    /** ぼかし具合の初期値: これまでの見た目（芯 40px・半径 7）に相当する 65%。 */
+    const val DEFAULT_BLUR_PERCENT = 65
+
+    val BLUR_RANGE = 0..100
+
+    fun blurPercent(context: Context): Int =
+        prefs(context).getInt(KEY_BLUR_STRENGTH, DEFAULT_BLUR_PERCENT)
+            .coerceIn(BLUR_RANGE.first, BLUR_RANGE.last)
+
+    fun setBlurPercent(context: Context, percent: Int) {
+        prefs(context).edit()
+            .putInt(KEY_BLUR_STRENGTH, percent.coerceIn(BLUR_RANGE.first, BLUR_RANGE.last))
+            .apply()
+    }
+
+    /**
+     * v3.2: ぼかし具合 → ぼかしの芯の解像度（px）。
+     *
+     * 0%（くっきり）で 200px・半径 0、65%（これまで）で 40px・半径 7、
+     * 100%（強ぼかし）で 18px・半径 15。ジャケ写の形が分かる 65% を基準に、
+     * 下は「写真そのまま」、上は「色の塊」まで動く。数値は [WidgetBackground.albumBlur]。
+     */
+    fun blurSourcePx(percent: Int): Int {
+        val p = percent.coerceIn(BLUR_RANGE.first, BLUR_RANGE.last)
+        return when {
+            p <= DEFAULT_BLUR_PERCENT -> lerpInt(200, 40, p / DEFAULT_BLUR_PERCENT.toFloat())
+            else -> lerpInt(40, 18, (p - DEFAULT_BLUR_PERCENT) / (100f - DEFAULT_BLUR_PERCENT))
+        }
+    }
+
+    /** v3.2: ぼかし具合 → ぼかし半径（芯の px）。0% は 0（ぼかさない）。 */
+    fun blurRadius(percent: Int): Int {
+        val p = percent.coerceIn(BLUR_RANGE.first, BLUR_RANGE.last)
+        return when {
+            p <= DEFAULT_BLUR_PERCENT -> lerpInt(0, 7, p / DEFAULT_BLUR_PERCENT.toFloat())
+            else -> lerpInt(7, 15, (p - DEFAULT_BLUR_PERCENT) / (100f - DEFAULT_BLUR_PERCENT))
+        }
+    }
+
+    private fun lerpInt(from: Int, to: Int, t: Float): Int =
+        (from + (to - from) * t.coerceIn(0f, 1f)).roundToInt()
+
+    // ---------------------------------------------------------- v3.2 歌詞 --
+
+    /** LRCLIB のベース URL（歌詞の自動取得の1つ目）。 */
+    const val LRCLIB_BASE = "https://lrclib.net"
+
+    /**
+     * v3.2-bate2: 歌詞のタイミング微調整（0.1 秒単位の整数、-20..+20）。
+     * ＋ で歌詞が遅く、− で早く出る。
+     */
+    val LYRIC_OFFSET_RANGE = -20..20
+
+    fun lyricOffsetTenths(context: Context): Int =
+        prefs(context).getInt(KEY_LYRIC_OFFSET, 0)
+            .coerceIn(LYRIC_OFFSET_RANGE.first, LYRIC_OFFSET_RANGE.last)
+
+    fun setLyricOffsetTenths(context: Context, tenths: Int) {
+        prefs(context).edit()
+            .putInt(KEY_LYRIC_OFFSET, tenths.coerceIn(LYRIC_OFFSET_RANGE.first, LYRIC_OFFSET_RANGE.last))
+            .apply()
+    }
+
+    /** タイミング微調整（ミリ秒）。 */
+    fun lyricOffsetMs(context: Context): Long = lyricOffsetTenths(context) * 100L
+
+
+    fun showLyrics(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SHOW_LYRICS, false)
+
+    fun setShowLyrics(context: Context, show: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SHOW_LYRICS, show).apply()
+    }
+
+
 
     /**
      * v3.1.1: このアプリが設定を一度でも保存したか。

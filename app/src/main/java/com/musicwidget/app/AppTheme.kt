@@ -117,6 +117,14 @@ object AppTheme {
             .apply()
     }
 
+    /**
+     * v3.2-bate9: 完全初期化用。表示モード（端末に合わせる）とテーマカラー
+     * （ダイナミック）を初期値へ戻す。カスタムRGBの保存値も消す。
+     */
+    fun reset(context: Context) {
+        prefs(context).edit().clear().apply()
+    }
+
     /** The colour every role is derived from; null for ダイナミック. */
     fun seed(context: Context): Int? = when (color(context)) {
         COLOR_RED -> SEED_RED

@@ -148,10 +148,21 @@ class WidgetMetricsV32Test {
 
     @Test
     fun oneUiTwoByTwoKeepsItsOwnOverrides() {
+        // v3.2-bate11: 2×2 は「全面ジャケ写＋下グラデーション＋下段に白丸の▶」。
+        // ジャケ写・ボタンの寸法はレイアウト（widget_2x2_stock）が持ち、metrics は
+        // 実行時の上書きをしない（0）。曲名は 17sp・2行。
         val m = WidgetUpdater.metrics(variant(170f, 165f, 19.5f), m3 = false, lines = 2, container = M3Style.CONTAINER_CARD, withArtist = true)
-        assertEquals(64f, m.artDp, 0.001f)
-        assertEquals(38f, m.controlsDp, 0.001f)
-        assertEquals(19.5f, m.titleSp, 0.001f)
+        assertEquals(0f, m.artDp, 0.001f)
+        assertEquals(0f, m.controlsDp, 0.001f)
+        assertEquals(0f, m.playDp, 0.001f)
+        assertEquals(17f, m.titleSp, 0.001f)
+        // v3.2-bate12: 歌詞 ON のときは曲名を1行に詰めて、現在行（2行）の場所を作る。
+        val withLyrics = WidgetUpdater.metrics(
+            variant(170f, 165f, 19.5f), m3 = false, lines = 2,
+            container = M3Style.CONTAINER_CARD, withArtist = true, lyrics = true
+        )
+        assertEquals(1, withLyrics.titleLines)
+        assertEquals(15.5f, withLyrics.titleSp, 0.001f)
     }
 
     @Test

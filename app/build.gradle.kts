@@ -4,6 +4,28 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.owasp.dependencycheck")
+}
+
+/**
+ * v3.2: OWASP Dependency-Check の設定。
+ *
+ * - レポートは HTML と JSON を `app/build/reports/dependency-check/` に出す
+ *   （build 成果物なので Git には入らない）。
+ * - 初期段階なので、脆弱性を検出しても通常のビルドは失敗させない。
+ *   `failBuildOnCVSS = 11` は「CVSS の最大 10 を超えるので失敗しない」の意。
+ * - NVD の API キーは環境変数 `NVD_API_KEY`（CI では Secretsから読む。
+ *   ソースには書かない。未設定でも動くが、NVD の取得が遅くなることがある。
+ */
+dependencyCheck {
+    formats = listOf("HTML", "JSON")
+    outputDirectory.set(layout.buildDirectory.dir("reports/dependency-check"))
+    failBuildOnCVSS = 11.0f
+    // アプリの依存と、Android のビルドで使う設定を対象にする。
+    scanConfigurations = listOf("releaseRuntimeClasspath")
+    nvd {
+        apiKey = System.getenv("NVD_API_KEY").orEmpty()
+    }
 }
 
 /**
@@ -100,31 +122,62 @@ android {
         // v3.1.1: One UI で一番アーティスト名を出したときに曲名が小さくなる不具合の修正、
         // プライバシーポリシーと「その他」の親項目、他機種向けの「使い方」、
         // 対応アプリ9個、更新のお知らせ。
-        // v3.1.2: 最新版チェック＆更新通知。
-        //  - GitHub Releases の latest を起動時に一度だけ裏で読み（4秒タイムアウト）、
-        //    新しい版のときだけ右上のチップを「更新があります」に変える。
-        //  - 通信は最新版の確認のみ（INTERNET はこのためだけ）。
-        // v3.1.3: ウィジェットの「更新あり」ドット＆公開 URL の更新。
-        //  - ウィジェット右上に赤いドット（案D・直径22dp・白フチ）を出す。
-        //    One UI の 1×X / 2×2 などは ImageView、M3 の円形 1 / 円形 2 /
-        //    レコードは M3Canvas が円・盤の右上に描く。タップでアプリの
-        //    更新確認ダイアログを開く。
-        //  - 曲の切り替わり・ウィジェットの更新のついでに、前回から 8時間
-        //    以上経っていれば裏で最新版を見に行く（UpdateState）。
-        //  - 設定の「対応アプリ」を「オンが上＋アルファベット → 五十音順」へ。
-        //  - GitHub のユーザー名変更（Uraaaaan-629 → Uraaaaan）に合わせて
-        //    UpdateChecker / README の URL を更新。
-        // v3.1.4: 通知・強制アップデート・問い合わせ。
-        //  - 新しい版が見つかったら、同じタグにつき1回だけ端末の通知で知らせる
-        //    （POST_NOTIFICATIONS。Android 13+ は初回起動で一度だけ許可を聞く）。
-        //  - リリースノートの `[必須]` / `[min: X.Y.Z]` で強制アップデート、
-        //    `[min_sdk: N]` で「この版が動く最低の Android」を指定できる。
-        //    強制のときはウィジェットを案内カードに切り替えて操作を無効化し、
-        //    アプリ起動時はキャンセルできないダイアログを出す。
-        //  - 設定の一番下に「バグ報告・お問い合わせ」（Google フォームに
-        //    v3.1.4 / 端末名 / Android の版を事前入力して開く）。
-        versionCode = 39
-        versionName = "3.1.4"
+        // v3.2-bate2（2026-12-06 の実機動画フィードバック）:
+        //  - 歌詞が同じ行で固まる／遅れる: 再生位置の基準時刻を
+        //    PlaybackState.lastPositionUpdateTime に修正し、歌詞 ON のときは
+        //    0.25 秒ごとに行の変化だけを見て更新。タイミング微調整（-2.0〜+2.0 秒）。
+        //  - 段階クロスフェード: generation で連打キャンセル、100ms×4段階、
+        //    途中フレームは置かれているサイズ1つだけ生成（ホームの詰まりを解消）。
+        //  - 標準フェード: 前後の絵を A/B 交互に使う（同じ子だと2回目以降動かない）＋
+        //    フェード後は枠を隠す部分更新だけ（0.38 秒後の全体再描画のチラつきをやめた）。
+        //  - 彩度: 100%→1.25、300%→4.6（6.7 は蛍光色に飛びすぎ）。
+        //  - 歌詞だけ ON のときに再生バーが出る不具合も修正。
+        // v3.2-bate5（2026-12-07 の本人指定）:
+        //  - 段階クロスフェードを廃止し、設定を「フェード切り替え」ON/OFF に。
+        //    ON のときだけ速さ（0.3 / 0.5 / 0.8 秒、既定 0.5 秒）を選べる。
+        //    速さはレイアウトの anim を選び直す（RemoteViews は setDuration 不可）。
+        //  - 歌詞の取得元の選択・カスタムURLを廃止。LRCLIB → KuGou → NetEase の
+        //    順に自動でフォールバックし、最初の同期歌詞をキャッシュ。
+        //  - 長い現在の行を最大2行に折り返す（XML の maxLines と Canvas 描画の両方）。
+        //  - 設定を「曲名・表示」「切り替えアニメ」「歌詞」の3カードに整理。
+        // v3.2-bate6（2026-12-07 の本人指定）:
+        //  - フェード切り替えの真因修正。addView をやめ、0.4 / 0.7 / 1.0 秒の
+        //    常駐 ViewFlipper（widget_flipper_040 / 070 / 100）を使う1つだけ
+        //    VISIBLE にする。alpha＋scale（0.96↔1.0）でしっかり見せる。
+        //  - 歌詞の現在の行を minLines=maxLines=2 に固定し、ジャケ写・ボタンの
+        //    位置が1行/2行で動かないようにする。
+        //  - プレビューを画面いっぱいに拡大し、下の1行を One UI / Material 3 の
+        //    連結スイッチ＋1×4 ▾ のサイズ選択に整理。
+        //  - 下部バーを「デザイン / Music Now / 設定」の3タブに刷新し、
+        //    デザインタブの右下に独立した「＋」FAB。
+        //  - 新機能 Music Now（今月の再生集計・毎月1日リセット）。
+        //  - M3 の設定を「デザイン」1枚（ウィジェット / ジャケ写 / ボタン）に整理。
+        //  - 正式版 v3.1.3 / v3.1.4 の更新ドット・最新版チェック・通知・
+        //    強制アップデート・サポートフォームを移植。
+        // v3.2-bate10（2026-12-09 の本人指定）:
+        //  - 設定タブ直下を「対応アプリ → アプリテーマ → バグ報告・お問い合わせ →
+        //    その他」の4項目に整理。準備・使い方・リセットは「設定 > その他」へ。
+        //  - 歌詞の更新を bate5〜bate8 で動いていたサイズ別 map の updateAppWidget に
+        //    戻す（bate9 の部分更新は One UI Home に弾かれて実機で止まっていた）。
+        //    1枚 TextView・左端そろえ・静止・日本語優先は維持。
+        //  - フェードを bate7 相当の scale + alpha に戻し、設計サイズとの15%差で
+        //    スキップしていた制限を撤廃。
+        //  - 切り替えアニメは ON / OFF だけ（0.7 秒固定）。秒数の選択を廃止。
+        //  - Music Now 右下の共有ボタンを 56dp の正円 FAB・アイコンのみに。
+        //  - 共有シートでステータスバーの余白が消える問題（systemBarsIgnoringVisibility）
+        //    と、共有プレビューのサムネイル（clipData ＋ 読み取り許可）を修正。
+        // v3.2-bate15（2026-12-10 の本人指定）:
+        //  - 画面 OFF で at Music の集計が止まる問題（ティッカーの予約漏れ）と、
+        //    曲が切り替わるときの最後の1秒の取りこぼしを修正。
+        //  - エラー画面の「診断情報を削除」を「設定 > その他 > リセット」へ移動し、
+        //    エラー画面は元の3ボタンに戻す。
+        //  - 曲送りフェードを 0.38 秒 → 0.27 秒（中間フレーム 3 → 2 枚・90ms）。
+        //  - M3 2×2 の歌詞を 12.5sp に上げる（次の歌詞を出さない 2×2 は同じサイズ）。
+        //  - デザイン画面のアコーディオンは、タブ移動・One UI ⇔ M3 切替で閉じる。
+        // v3.2（正式版）: 本人の指定で ChatGPT の版指定は使わず、β版・公開版とも
+        // versionCode 52 / versionName "3.2" にそろえる（強制アップデート）。
+        versionCode = 52
+        versionName = "3.2"
     }
 
     signingConfigs {
@@ -146,8 +199,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // v3.2（セキュリティ監査）: 署名鍵が無いときに debug 鍵で署名しない。
+            // 以前は debug 鍵へ落ちていたため、配布物が「別の鍵で署名された
+            // リリース」になり、上書きインストールもできなかった。いまは
+            // packageRelease の直前で止める（下の requireReleaseKey）。
             if (fixedKey != null) signingConfig = signingConfigs.getByName("fixed")
-            else signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -169,6 +225,28 @@ android {
         compose = true
     }
 
+    /**
+     * v3.2-bate15: LRCLIB の正式なアプリ登録（`Lrclib-App-Id`）。
+     *
+     * LRCLIB はアプリごとに ID を発行している。まだ取得していないので
+     * **空文字** が初期値（勝手に作らない・推測しない）。値を入れるときは
+     * この1か所だけを変える:
+     *  - `app/build.gradle.kts` の [LRCLIB_APP_ID] を直接書き換える
+     *  - またはビルド時に `-PlrclibAppId=xxxx` / 環境変数 `LRCLIB_APP_ID` を渡す
+     * 空のままなら `Lrclib-App-Id` は送らず、従来の User-Agent だけで通信する。
+     * `Lrclib-Api-Key` は **絶対に埋め込まない**（取得もしない）。
+     */
+    val lrclibAppId: String = (
+        (project.findProperty("lrclibAppId") as String?)
+            ?: System.getenv("LRCLIB_APP_ID")
+            ?: ""
+        ).trim()
+
+    defaultConfig {
+        // v3.2-bate15: 歌詞の取得先（LRCLIB）に送るアプリID。空なら送らない。
+        buildConfigField("String", "LRCLIB_APP_ID", "\"$lrclibAppId\"")
+    }
+
     // 2コア / 4GB のビルド環境では lintVital が R8 と同時に走ると
     // デーモンごと落ちるので、リリースビルドでは lint を別扱いにする。
     lint {
@@ -185,7 +263,40 @@ android {
     }
 }
 
+// v3.2（セキュリティ監査）: 署名鍵が見つからない release ビルドは、debug 鍵で
+// ごまかさずに**安全に停止**する。CI では Secrets、ローカルでは
+// SIGNING_KEYSTORE_PATH / SIGNING_STORE_PASS / SIGNING_KEY_ALIAS /
+// SIGNING_KEY_PASS を渡すこと。
+tasks.matching {
+    it.name.startsWith("package") && it.name.endsWith("Release")
+}.configureEach {
+    doFirst {
+        if (fixedKey == null) {
+            throw GradleException(
+                "release 署名鍵が設定されていません。SIGNING_KEYSTORE_PATH（または " +
+                    "SIGNING_KEYSTORE_B64）と SIGNING_STORE_PASS / SIGNING_KEY_ALIAS / " +
+                    "SIGNING_KEY_PASS を設定してください。debug 鍵での release 署名はしません。"
+            )
+        }
+    }
+}
+
 tasks.withType<Test>().configureEach {
+    // v3.2-bate3: 並列実行環境ではプロセス数（256）が埋まりやすく、テスト JVM が
+    // "unable to create native thread" で落ちることがある。スレッドを増やさない
+    // 設定（Serial GC・1 CPU 扱い・小さめのスタック）にしておく。
+    maxHeapSize = "640m"
+    // v3.2: CI や手元で全件を短時間で回したいときは -PtestParallel=2。
+    // 既定は 1（このアプリのテストは画面を描くものが多く、同時に走らせすぎると
+    // メモリとネイティブスレッドを食うため）。
+    maxParallelForks = ((project.findProperty("testParallel") as String?)?.toIntOrNull() ?: 1)
+        .coerceIn(1, 4)
+    jvmArgs(
+        "-XX:+UseSerialGC",
+        "-XX:ActiveProcessorCount=1",
+        "-Xss512k",
+        "-XX:ReservedCodeCacheSize=96m"
+    )
     // Robolectric はネイティブのフォント・ライブラリを一時フォルダに書き出す。
     // /tmp が小さい環境で「No space left on device」になるので、
     // ビルドディレクトリ側に置く。

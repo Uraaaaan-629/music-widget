@@ -1,8 +1,5 @@
 package com.musicwidget.app
 
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
@@ -15,7 +12,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,21 +20,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlin.math.min
 
@@ -68,28 +65,22 @@ import kotlin.math.min
  */
 @Composable
 fun MainScreen(state: AppState) {
+    when (state.tab) {
+        MainTab.DESIGN -> DesignTab(state)
+        MainTab.MUSIC_NOW -> MusicNowScreen(state)
+        MainTab.SETTINGS -> SettingsTab(state)
+    }
+}
+
+/** v3.2-bate6: 「デザイン」タブ（プレビュー＋デザインの設定カード）。 */
+@Composable
+private fun DesignTab(state: AppState) {
     val context = LocalContext.current
     val look = remember(state.revision, state.style) { Look.read(context) }
     // 開いているアコーディオンとスクロール位置は AppState に持たせてある
     // （設定に入って戻っても、見ていた場所のまま）。
     val expanded = state.expandedCards
     val toggle: (String) -> Unit = { state.toggleCard(it) }
-
-    // v3.1.2: 右上のチップから開くダイアログ。
-    //  - 新しい版あり → 更新のお知らせ（GitHub を開く）
-    //  - 最新版 / 取得失敗 → いまのバージョンと「もう一度確認」
-    var showUpdateDialog by remember { mutableStateOf(false) }
-    var showVersionDialog by remember { mutableStateOf(false) }
-
-    // v3.1.3: ウィジェットの「更新あり」ドットから開かれたときは、そのまま
-    // 更新の確認ダイアログを出す（結果がまだなら「確認しています…」から
-    // 自動で内容に切り替わる）。合図は一度読んだら消す。
-    LaunchedEffect(state.openUpdateOnLaunch) {
-        if (state.openUpdateOnLaunch) {
-            if (state.update != null) showUpdateDialog = true else showVersionDialog = true
-            state.consumeUpdateDialogRequest()
-        }
-    }
 
     Column(
         Modifier
@@ -100,16 +91,14 @@ fun MainScreen(state: AppState) {
             // 広げ、最後の行がバーの上に余裕で収まるようにした。
             .padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 196.dp)
     ) {
-        Header(
-            state = state,
-            onVersionClick = {
-                if (state.update != null) showUpdateDialog = true else showVersionDialog = true
-            }
-        )
+        Header(state)
         PreviewSection(state, look)
-        SizeRow(state)
-        TitleCard(state, look, expanded = "text" in expanded) { toggle("text") }
+        PreviewControls(state, look)
 
+        // v3.2-bate9: カードの並びを「デザイン → 形 → ガラス/ぼかし・背景 →
+        // 曲名・表示 → 歌詞 → 切り替えアニメ」に整理した（One UI / Material 3 共通）。
+        // 見た目の「いちばん大きい決めごと」から順に、下へ行くほど細かい設定になる。
+        //
         // v2.1-beta3.0.3: One UI ↔ Material 3 の切替は「リストがパッと入れ替わる」
         // のではなく、切替の向きに合わせて左右からすべり込み＋フェードする。
         // 高さの差は SizeTransform がバネで伸び縮みさせる。
@@ -137,8 +126,20 @@ fun MainScreen(state: AppState) {
         ) { style ->
             if (style == WidgetUpdater.Style.ONE_UI) {
                 Column {
-                    BackgroundCard(state, look, expanded = "bg" in expanded) { toggle("bg") }
-                    GlassCard(state, look, expanded = "glass" in expanded) { toggle("glass") }
+                    // v3.2-bate13: デザイン → 質感 → 表示（歌詞入り）→ アニメーション。
+                    // One UI の「形」と、独立した「歌詞」カードは廃止した。
+                    OneUiDesignCard(state, look, expanded = "design" in expanded) {
+                        toggle("design")
+                    }
+                    OneUiGlassCard(state, look, expanded = "glass" in expanded) {
+                        toggle("glass")
+                    }
+                    TitleCard(state, look, expanded = "text" in expanded, lyrics = true) {
+                        toggle("text")
+                    }
+                    TransitionCard(state, look, expanded = "transition" in expanded) {
+                        toggle("transition")
+                    }
                 }
             } else {
                 // v3.1-beta10: 選んでいるデザインで**実際に効く設定だけ**を出す。
@@ -153,19 +154,28 @@ fun MainScreen(state: AppState) {
                     state.sizeIndex >= 3
                 )
                 Column {
-                    M3DesignCard(state, look, expanded = "m3design" in expanded) { toggle("m3design") }
-                    M3ColorCard(state, look, expanded = "m3color" in expanded) { toggle("m3color") }
-                    if (M3Design.showsBackground(design)) {
-                        M3BackgroundCard(state, look, expanded = "m3bg" in expanded) { toggle("m3bg") }
+                    // v3.2-bate14: M3 も One UI と同じ4枚構成
+                    //  デザイン → 形 → 表示（歌詞入り）→ アニメーション
+                    // フェード切り替えは「表示」から出して、独立したカードに戻した
+                    // （One UI と同じ並び・同じ名前。本人の実機フィードバック）。
+                    M3DesignCard(state, look, design, expanded = "m3design" in expanded) {
+                        toggle("m3design")
                     }
-                    if (M3Design.showsShapeSettings(design)) {
-                        M3ContainerCard(state, look, expanded = "m3frame" in expanded) { toggle("m3frame") }
-                        M3ArtCard(state, look, expanded = "m3art" in expanded) { toggle("m3art") }
-                        M3ButtonCard(state, look, expanded = "m3button" in expanded) { toggle("m3button") }
+                    M3ShapeCard(state, look, design, expanded = "m3shape" in expanded) {
+                        toggle("m3shape")
+                    }
+                    TitleCard(
+                        state, look, expanded = "text" in expanded,
+                        lyrics = true,
+                        onToggle = { toggle("text") }
+                    )
+                    TransitionCard(state, look, expanded = "m3transition" in expanded) {
+                        toggle("m3transition")
                     }
                 }
             }
         }
+
         Spacer(Modifier.height(8.dp))
         Text(
             stringRes(R.string.settings_version, BuildConfig.VERSION_NAME),
@@ -174,141 +184,15 @@ fun MainScreen(state: AppState) {
             modifier = Modifier.padding(start = 6.dp, top = 8.dp)
         )
     }
-
-    val available = state.update
-    if (showUpdateDialog && available != null) {
-        UpdateAvailableDialog(
-            update = available,
-            currentVersion = BuildConfig.VERSION_NAME,
-            onDismiss = { showUpdateDialog = false }
-        )
-    }
-    if (showVersionDialog) {
-        VersionInfoDialog(
-            state = state,
-            onOpenUpdate = {
-                showVersionDialog = false
-                showUpdateDialog = true
-            },
-            onDismiss = { showVersionDialog = false }
-        )
-    }
-}
-
-// ------------------------------------------------------------ 更新ダイアログ --
-
-/** v3.1.2: 「新しいバージョン vX が利用可能です」＋リリースノートの概要。 */
-@Composable
-private fun UpdateAvailableDialog(
-    update: UpdateInfo,
-    currentVersion: String,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val summary = remember(update.body) { UpdateChecker.summary(update.body) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                stringRes(R.string.update_available_title, update.versionName),
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    stringRes(R.string.update_available_current, currentVersion),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (summary.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        summary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                // リリースページはブラウザで開く（アプリ内では何もダウンロードしない）。
-                val opened = runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.htmlUrl)))
-                }.isSuccess
-                if (!opened) {
-                    Toast.makeText(context, R.string.update_open_failed, Toast.LENGTH_SHORT).show()
-                }
-                onDismiss()
-            }) {
-                Text(stringRes(R.string.update_open_github))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringRes(R.string.update_close))
-            }
-        }
-    )
-}
-
-/** v3.1.2: 最新版のとき・確認できなかったときに出す、いまのバージョンのダイアログ。 */
-@Composable
-private fun VersionInfoDialog(
-    state: AppState,
-    onOpenUpdate: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val update = state.update
-    // 確認中に結果が出たら「更新があります」に切り替わる（そのまま押せる）。
-    if (update != null) {
-        LaunchedEffect(Unit) { onOpenUpdate() }
-        return
-    }
-    val checking = state.updateChecking
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                stringRes(R.string.status_version, BuildConfig.VERSION_NAME),
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            Text(
-                when {
-                    checking -> stringRes(R.string.update_checking)
-                    state.updateCheckFailed -> stringRes(R.string.update_check_failed)
-                    else -> stringRes(R.string.update_latest)
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { state.checkForUpdates() },
-                enabled = !checking
-            ) {
-                Text(stringRes(R.string.update_check_again))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringRes(R.string.update_close))
-            }
-        }
-    )
 }
 
 // ------------------------------------------------------------------- 見出し --
 
 @Composable
-private fun Header(
+internal fun Header(
     state: AppState,
-    onVersionClick: () -> Unit
+    titleRes: Int = R.string.screen_title,
+    subtitleRes: Int? = R.string.app_name
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
@@ -316,28 +200,64 @@ private fun Header(
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                stringRes(R.string.screen_title),
+                stringRes(titleRes),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Text(
-                stringRes(R.string.app_name),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            subtitleRes?.let {
+                Text(
+                    stringRes(it),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
-        // v3.1.2: 未許可なら従来どおり「未許可」（押すと許可画面へ）。
-        // 許可済みなら、その場所をバージョン（または「更新があります」）にする。
+        // v3.1.2 / v3.1.3 移植: 許可済みなら、その場所をバージョン表示にする。
+        // 新しい版があるときは「更新があります」。タップで確認ダイアログ。
         if (state.granted) {
             VersionPill(
                 versionName = BuildConfig.VERSION_NAME,
                 hasUpdate = state.update != null,
-                onClick = onVersionClick
+                onClick = { state.openVersionInfo() }
             )
         } else {
             StatusPill(granted = false, onClick = { state.open(Route.PREPARE) })
         }
+    }
+}
+
+/** v3.1.2 移植: 右上のバージョン（更新があれば「更新があります」）。 */
+@Composable
+private fun VersionPill(versionName: String, hasUpdate: Boolean, onClick: () -> Unit) {
+    val bg = if (hasUpdate) MaterialTheme.colorScheme.primaryContainer
+    else MaterialTheme.colorScheme.surfaceContainerHigh
+    val ink = if (hasUpdate) MaterialTheme.colorScheme.onPrimaryContainer
+    else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (hasUpdate) {
+            Box(
+                Modifier.size(7.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.error)
+            )
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            stringRes(
+                if (hasUpdate) R.string.status_update_available else R.string.status_version,
+                versionName
+            ),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = ink
+        )
     }
 }
 
@@ -353,13 +273,23 @@ private fun PreviewSection(state: AppState, look: Look) {
     // （これまでは style と sizeIndex しか見ておらず、色や枠や背景の変更が
     //   ライブプレビューに届いていなかった）。
     val revision = state.revision
-    val screenW = LocalConfiguration.current.screenWidthDp.toFloat()
+    val configuration = LocalConfiguration.current
+    val screenW = configuration.screenWidthDp.toFloat()
+    val screenH = configuration.screenHeightDp.toFloat()
     val spec = remember(state.style, state.sizeIndex) {
         WidgetUpdater.previewSpec(context, state.style, state.sizeIndex)
     }
-    // 画面幅に収める（最大 1.0）うえで、v2.1 と同じ 0.82 倍のコンパクト表示。
-    val fit = min(1f, (screenW - 56f) / spec.widthDp)
-    val targetScale = fit * 0.82f
+    // v3.2-bate6: 0.82 倍の縮小をやめ、左右 20dp の余白だけで画面幅いっぱいに
+    // 実寸近くで見せる（本人の「小さすぎる」）。
+    // v3.2-bate7: 横幅だけで決めると 2×2 などの縦長サイズが画面の1/3を占めて
+    // 大きくなりすぎる。画面高の 28%（140〜240dp）を上限にして、横・縦の
+    // どちらにも収まる倍率にする。
+    val maxPreviewH = (screenH * 0.28f).coerceIn(140f, 240f)
+    val fit = minOf(
+        (screenW - 40f) / spec.widthDp.coerceAtLeast(1f),
+        maxPreviewH / spec.heightDp.coerceAtLeast(1f)
+    ).coerceIn(0.2f, 1.35f)
+    val targetScale = fit
     // 枠の幅と高さを両方バネで動かす。片方だけ動かすと、縦横比の違うサイズ
     // （1×2 → 2×4 など）で枠が一瞬いびつに伸びてしまうため。
     // 中身は「両方に収まる倍率」で描くので、動いている途中でもはみ出さない。
@@ -410,7 +340,8 @@ private fun PreviewSection(state: AppState, look: Look) {
                             scale = contentScale,
                             revision = revision,
                             saturationOverride = state.liveSaturationPercent,
-                            densityOverride = state.liveAlphaPercent
+                            densityOverride = state.liveAlphaPercent,
+                            blurOverride = state.liveBlurPercent
                         )
                     } catch (t: Throwable) {
                         view.showError(t)
@@ -426,23 +357,184 @@ private fun PreviewSection(state: AppState, look: Look) {
 // -------------------------------------------------------------- サイズ切替 --
 
 @Composable
-private fun SizeRow(state: AppState) {
+private fun PreviewControls(state: AppState, look: Look) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 左: M3 Expressive の Connected Button Group 風（選択側が濃色＋完全ピル）。
+        StyleSwitch(
+            selected = state.style,
+            onSelect = { state.chooseStyle(it) },
+            modifier = Modifier.weight(1f)
+        )
+        // 右: 「1×4 ▾」のコンパクトなドロップダウンピル。
+        SizeDropdown(state)
+    }
+}
+
+/**
+ * v3.2-bate9: One UI / Material 3 の連結スイッチ。
+ *
+ * 選んでいる側を示す濃色のピルが、下部の `MainTabBar` と同じバネで **横へ
+ * ぬるっとスライド** する（bate8 までは各項目が自分の背景をフェードさせて
+ * いただけで、ピルは動いていなかった）。幅も 1 : 1.25 の比のまま一緒に伸び縮みする。
+ */
+@Composable
+private fun StyleSwitch(
+    selected: WidgetUpdater.Style,
+    onSelect: (WidgetUpdater.Style) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val m3 = selected == WidgetUpdater.Style.M3
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier
+            .height(48.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(4.dp)
+    ) {
+        val gap = 4.dp
+        val available = (maxWidth - gap).coerceAtLeast(0.dp)
+        val firstWidth = available / 2.25f
+        val secondWidth = available - firstWidth
+        val pillWidth by animateDpAsState(
+            targetValue = if (m3) secondWidth else firstWidth,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
+            label = "stylePillWidth"
+        )
+        val pillOffset by animateDpAsState(
+            targetValue = if (m3) firstWidth + gap else 0.dp,
+            animationSpec = ExpressiveMotion.defaultSpatialSpec(),
+            label = "stylePillOffset"
+        )
+        // 動くピル（選択中だけ）。中身より先に描くので、文字は上に乗る。
+        Box(
+            Modifier
+                .offset(x = pillOffset)
+                .width(pillWidth)
+                .height(40.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+        )
+        Row(
+            Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StyleSwitchItem(
+                label = "One UI",
+                iconRes = R.drawable.ic_m3shape_squircle,
+                selected = !m3,
+                width = firstWidth
+            ) { onSelect(WidgetUpdater.Style.ONE_UI) }
+            Spacer(Modifier.width(gap))
+            StyleSwitchItem(
+                label = "Material 3",
+                iconRes = R.drawable.ic_m3shape_scallop,
+                selected = m3,
+                width = secondWidth
+            ) { onSelect(WidgetUpdater.Style.M3) }
+        }
+    }
+}
+
+@Composable
+private fun StyleSwitchItem(
+    label: String,
+    iconRes: Int,
+    selected: Boolean,
+    width: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit
+) {
+    val ink by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "styleSwitchInk"
+    )
+    Box(
+        modifier = Modifier
+            .width(width)
+            .height(40.dp)
+            .clip(CircleShape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = ink,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = ink,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/** v3.2-bate6: 「1×4 ▾」をタップして 1×2〜2×4 を選ぶ、コンパクトなピル。 */
+@Composable
+private fun SizeDropdown(state: AppState) {
     val labels = listOf(
         R.string.size_1x2, R.string.size_1x3, R.string.size_1x4,
         R.string.size_2x2, R.string.size_2x3, R.string.size_2x4
     )
-    Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        labels.forEachIndexed { index, label ->
-            SizeChip(
-                label = stringRes(label),
-                selected = state.sizeIndex == index,
-                onClick = { state.setSize(index) },
-                modifier = Modifier.weight(1f)
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .height(48.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .clickable { open = true }
+                .padding(start = 14.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                stringRes(labels[state.sizeIndex.coerceIn(0, labels.lastIndex)]),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
             )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_down),
+                contentDescription = stringRes(R.string.size_dropdown_desc),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+        ) {
+            labels.forEachIndexed { index, label ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringRes(label),
+                            fontWeight = if (index == state.sizeIndex) FontWeight.SemiBold
+                            else FontWeight.Normal
+                        )
+                    },
+                    onClick = {
+                        state.setSize(index)
+                        open = false
+                    }
+                )
+            }
         }
     }
 }
@@ -450,13 +542,27 @@ private fun SizeRow(state: AppState) {
 // ------------------------------------------------------------------- 曲名 --
 
 @Composable
-private fun TitleCard(state: AppState, look: Look, expanded: Boolean, onToggle: () -> Unit) {
+private fun TitleCard(
+    state: AppState,
+    look: Look,
+    expanded: Boolean,
+    /** v3.2-bate13: 歌詞の設定をこの「表示」カードの中に入れる（One UI / M3 共通）。 */
+    lyrics: Boolean = false,
+    onToggle: () -> Unit
+) {
     val lines = if (look.lines == 2) stringRes(R.string.title_lines_2) else stringRes(R.string.title_lines_1)
     val artist = stringRes(if (look.artist) R.string.artist_on_short else R.string.artist_off_short)
     val progress = stringRes(if (look.progress) R.string.progress_on_short else R.string.progress_off_short)
+    val ink = stringRes(
+        when (look.textInk) {
+            WidgetPrefs.INK_WHITE -> R.string.text_ink_white
+            WidgetPrefs.INK_BLACK -> R.string.text_ink_black
+            else -> R.string.text_ink_auto
+        }
+    )
     ExpandableCard(
-        title = stringRes(R.string.text_section_label),
-        summary = "$lines ・ $artist ・ $progress",
+        title = stringRes(R.string.text_card_title),
+        summary = "$lines ・ $artist ・ $progress ・ $ink",
         expanded = expanded,
         onToggle = onToggle,
         modifier = Modifier.padding(top = 10.dp)
@@ -478,33 +584,138 @@ private fun TitleCard(state: AppState, look: Look, expanded: Boolean, onToggle: 
         SwitchRow(
             label = stringRes(R.string.progress_label),
             checked = look.progress,
-            onCheckedChange = { state.setShowProgress(it) },
-            hint = stringRes(R.string.progress_hint)
+            onCheckedChange = { state.setShowProgress(it) }
         )
+
+        // v3.2: 文字色（One UI・M3 の全スタイルに効く）。3択なので横並びの小さな選択肢。
+        Text(
+            stringRes(R.string.text_ink_label),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, top = 10.dp, bottom = 2.dp)
+        )
+        CompactSegment(
+            options = listOf(
+                WidgetPrefs.INK_AUTO to stringRes(R.string.text_ink_auto),
+                WidgetPrefs.INK_WHITE to stringRes(R.string.text_ink_white),
+                WidgetPrefs.INK_BLACK to stringRes(R.string.text_ink_black)
+            ),
+            selected = look.textInk,
+            onSelect = { state.setTextInk(it) }
+        )
+        // v3.2-bate14: フェード切り替えは、One UI と同じ独立した「アニメーション」
+        // カードへ戻した（この「表示」カードの中には置かない）。
+        // v3.2-bate13: 独立した「歌詞」カードを廃止し、この「表示」の中へ移動。
+        if (lyrics) LyricsControls(state, look)
     }
 }
 
-// ------------------------------------------------------------- One UI: 背景 --
-
+/**
+ * v3.2-bate10: 切り替えアニメのカード。
+ *
+ * 「0.4秒 / 0.7秒 / 1.0秒」の速さの選択は廃止し、**フェードの ON / OFF だけ**に
+ * した（ON は bate7 相当の 0.7 秒で固定）。設定項目を1つに絞って、
+ * 閉じているときのまとめも「フェード」か「オフ」の一言で読めるようにする。
+ */
 @Composable
-private fun BackgroundCard(state: AppState, look: Look, expanded: Boolean, onToggle: () -> Unit) {
-    val alphaText = state.liveAlphaPercent?.let { "$it%" }
-        ?: stringRes(R.string.alpha_value_format, look.alpha)
-    val saturationPercent = state.liveSaturationPercent ?: look.saturation
-    val saturationText = stringRes(R.string.alpha_value_format, saturationPercent)
-    val summary = buildString {
-        append(if (look.bgAlbum) stringRes(R.string.bg_album) else stringRes(R.string.bg_standard))
-        append(" ・ ").append(alphaText)
-        if (look.bgAlbum) append(" ・ ").append(saturationText)
-    }
-
+private fun TransitionCard(state: AppState, look: Look, expanded: Boolean, onToggle: () -> Unit) {
+    val fadeOn = look.transition == WidgetPrefs.TRANSITION_FADE
+    val summary = if (fadeOn) stringRes(R.string.fade_on_short)
+    else stringRes(R.string.fade_off_short)
     ExpandableCard(
-        title = stringRes(R.string.bg_label),
+        title = stringRes(R.string.transition_card_title),
         summary = summary,
         expanded = expanded,
         onToggle = onToggle,
         modifier = Modifier.padding(top = 10.dp)
     ) {
+        SwitchRow(
+            label = stringRes(R.string.fade_label),
+            checked = fadeOn,
+            onCheckedChange = { state.setFadeEnabled(it) }
+        )
+    }
+}
+
+/**
+ * v3.2-bate13: 「表示」カードの中の歌詞の設定。
+ *
+ * 独立した「歌詞」カードは廃止した（本人の指定）。説明文も削り、
+ * 「歌詞を表示」の ON/OFF、タイミング微調整、「この曲の歌詞を取り直す」だけを
+ * 置く。1×2〜1×4 の案内文（旧 lyrics_one_row_note）も削除。
+ */
+@Composable
+private fun LyricsControls(state: AppState, look: Look) {
+    SwitchRow(
+        label = stringRes(R.string.lyrics_label),
+        checked = look.lyrics,
+        onCheckedChange = { state.setShowLyrics(it) }
+    )
+    if (look.lyrics) {
+        LabeledSlider(
+            label = stringRes(R.string.lyric_offset_label),
+            value = look.lyricOffset,
+            valueText = lyricOffsetText(look.lyricOffset),
+            onChange = { state.setLyricOffset(it) },
+            onChangeFinished = { state.setLyricOffset(it) },
+            range = WidgetPrefs.LYRIC_OFFSET_RANGE,
+            modifier = Modifier.padding(top = 10.dp)
+        )
+        Text(
+            stringRes(R.string.lyric_offset_hint),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+        )
+        TextButton(
+            onClick = { state.reloadLyrics() },
+            modifier = Modifier.padding(top = 2.dp)
+        ) {
+            Text(stringRes(R.string.lyrics_reload))
+        }
+    }
+}
+
+/** v3.2-bate2: 「+0.3 秒」のような表示（0 のときも符号を付けて向きを分かりやすく）。 */
+private fun lyricOffsetText(tenths: Int): String {
+    val seconds = tenths / 10.0
+    val sign = if (seconds > 0) "+" else if (seconds < 0) "−" else "±"
+    return sign + String.format(java.util.Locale.JAPAN, "%.1f", kotlin.math.abs(seconds)) + " 秒"
+}
+
+// ------------------------------------------------------ One UI: デザイン --//
+
+/**
+ * v3.2-bate9: One UI の「デザイン」カード（並びの1番上）。
+ *
+ * 背景の種類（標準 / ジャケ写ぼかし）と、ガラスの色（自動 / 黒 / 白）だけ。
+ * v3.2-bate13: 「形」は廃止した（常に標準）。濃さ・ぼかし・フチは
+ * [OneUiGlassCard]（カード名は「質感」）にある。
+ */
+@Composable
+private fun OneUiDesignCard(
+    state: AppState,
+    look: Look,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val summary = buildString {
+        append(if (look.bgAlbum) stringRes(R.string.bg_album) else stringRes(R.string.bg_standard))
+        append(" ・ ").append(state.glassToneLabel(look.glassTone))
+    }
+    ExpandableCard(
+        title = stringRes(R.string.design_card_title),
+        summary = summary,
+        expanded = expanded,
+        onToggle = onToggle,
+        modifier = Modifier.padding(top = 10.dp)
+    ) {
+        Text(
+            stringRes(R.string.bg_label),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
+        )
         SegmentGroup(
             options = listOf(
                 SegmentOption(
@@ -521,96 +732,6 @@ private fun BackgroundCard(state: AppState, look: Look, expanded: Boolean, onTog
             selected = look.bgMode,
             onSelect = { state.setBgMode(it) }
         )
-        Spacer(Modifier.height(10.dp))
-        LabeledSlider(
-            label = stringRes(R.string.alpha_label),
-            value = state.liveAlphaPercent ?: look.alpha,
-            valueText = alphaText,
-            onChange = { percent ->
-                state.touchPreview(WidgetPrefs.alphaForPercent(percent), percent)
-            },
-            onChangeFinished = { percent -> state.setAlpha(percent) },
-            // v3.1-beta4: 100% を超えて 300% まで。
-            range = WidgetPrefs.ALPHA_RANGE
-        )
-        Text(
-            stringRes(R.string.bg_hint),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp, top = 2.dp)
-        )
-        // v2.1-beta5: ジャケ写ぼかしの彩度（0% = モノクロ、300% = ビビッド）。
-        if (look.bgAlbum) {
-            Spacer(Modifier.height(12.dp))
-            LabeledSlider(
-                label = stringRes(R.string.saturation_label),
-                value = saturationPercent,
-                valueText = saturationText,
-                onChange = { percent -> state.touchSaturation(percent) },
-                onChangeFinished = { percent -> state.setSaturation(percent) },
-                range = WidgetPrefs.SATURATION_RANGE
-            )
-            Text(
-                stringRes(R.string.saturation_hint),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 8.dp, top = 2.dp)
-            )
-        }
-        // v2.1-beta3.0.4: グラデーションのスイッチは廃止（ベタ塗り / ジャケ写ぼかしの2択）。
-    }
-}
-
-// ------------------------------------------------------- One UI: ガラス --
-
-@Composable
-private fun GlassCard(state: AppState, look: Look, expanded: Boolean, onToggle: () -> Unit) {
-    val summary = state.glassSummary() +
-        (if (look.rim && look.glassTexture == GlassStyle.TEXTURE_GLASS) {
-            " ・ " + stringRes(R.string.glass_rim_label)
-        } else {
-            ""
-        })
-    ExpandableCard(
-        title = stringRes(R.string.one_ui_glass_label),
-        summary = summary,
-        expanded = expanded,
-        onToggle = onToggle,
-        modifier = Modifier.padding(top = 10.dp)
-    ) {
-        // v2.1-beta3.0.4: 「質感」×「色」の2段。
-        // 以前の「自動 / フラット / 黒ガラス / 白ガラス」の4択は、フラットの
-        // 色が選べなかった。ここではガラスでもフラットでも「自動 / 黒 / 白」が
-        // 選べる（自動は端末のライト / ダークに追従）。
-        Text(
-            stringRes(R.string.glass_texture_label),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 4.dp)
-        )
-        SegmentGroup(
-            options = listOf(
-                SegmentOption(
-                    GlassStyle.TEXTURE_GLASS,
-                    stringRes(R.string.glass_texture_glass),
-                    caption = stringRes(R.string.glass_texture_glass_hint),
-                    leading = {
-                        GlassSwatch(
-                            Brush.linearGradient(listOf(Color(0x66FFFFFF), Color(0x22FFFFFF))),
-                            ring = true
-                        )
-                    }
-                ),
-                SegmentOption(
-                    GlassStyle.TEXTURE_FLAT,
-                    stringRes(R.string.glass_texture_flat),
-                    caption = stringRes(R.string.glass_texture_flat_hint),
-                    leading = { GlassSwatch(Brush.linearGradient(listOf(Color(0xFFE9EAEE), Color(0xFFCFD2D8)))) }
-                )
-            ),
-            selected = look.glassTexture,
-            onSelect = { state.setGlassTexture(it) }
-        )
         Spacer(Modifier.height(12.dp))
         Text(
             stringRes(R.string.glass_tone_label),
@@ -623,21 +744,101 @@ private fun GlassCard(state: AppState, look: Look, expanded: Boolean, onToggle: 
                 SegmentOption(
                     GlassStyle.TONE_AUTO,
                     stringRes(R.string.glass_auto),
-                    leading = { GlassSwatch(Brush.linearGradient(listOf(Color(0xFF2A2B31), Color(0xFFF2F3F5))), ring = true) }
+                    leading = {
+                        GlassSwatch(
+                            Brush.linearGradient(listOf(Color(0xFF2A2B31), Color(0xFFF2F3F5))),
+                            ring = true
+                        )
+                    }
                 ),
                 SegmentOption(
                     GlassStyle.TONE_BLACK,
                     stringRes(R.string.tone_black),
-                    leading = { GlassSwatch(Brush.linearGradient(listOf(Color(0xFF3A3D44), Color(0xFF14151A))), ring = true) }
+                    leading = {
+                        GlassSwatch(
+                            Brush.linearGradient(listOf(Color(0xFF3A3D44), Color(0xFF14151A))),
+                            ring = true
+                        )
+                    }
                 ),
                 SegmentOption(
                     GlassStyle.TONE_WHITE,
                     stringRes(R.string.tone_white),
-                    leading = { GlassSwatch(Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFD9DCE2))), ring = true) }
+                    leading = {
+                        GlassSwatch(
+                            Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFD9DCE2))),
+                            ring = true
+                        )
+                    }
                 )
             ),
             selected = look.glassTone,
             onSelect = { state.setOneUiTone(it) }
+        )
+    }
+}
+
+/**
+ * v3.2-bate9: One UI の「ガラス・ぼかし」カード。
+ *
+ * 質感（ガラス / フラット）・濃さ・フチ線・彩度・ぼかし具合。
+ * 背景そのもの（標準 / ジャケ写）はデザインカードにある。
+ */
+@Composable
+private fun OneUiGlassCard(
+    state: AppState,
+    look: Look,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val alphaText = state.liveAlphaPercent?.let { "$it%" }
+        ?: stringRes(R.string.alpha_value_format, look.alpha)
+    val saturationPercent = state.liveSaturationPercent ?: look.saturation
+    val saturationText = stringRes(R.string.alpha_value_format, saturationPercent)
+    val summary = state.glassSummary() +
+        (if (look.rim && look.glassTexture == GlassStyle.TEXTURE_GLASS) {
+            " ・ " + stringRes(R.string.glass_rim_label)
+        } else {
+            ""
+        })
+    ExpandableCard(
+        title = stringRes(R.string.texture_card_title),
+        summary = summary,
+        expanded = expanded,
+        onToggle = onToggle,
+        modifier = Modifier.padding(top = 10.dp)
+    ) {
+        // v2.1-beta3.0.4: 「質感」はガラス / フラットの2択。
+        Text(
+            stringRes(R.string.glass_texture_label),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 4.dp)
+        )
+        SegmentGroup(
+            options = listOf(
+                SegmentOption(
+                    GlassStyle.TEXTURE_GLASS,
+                    stringRes(R.string.glass_texture_glass),
+                    leading = {
+                        GlassSwatch(
+                            Brush.linearGradient(listOf(Color(0x66FFFFFF), Color(0x22FFFFFF))),
+                            ring = true
+                        )
+                    }
+                ),
+                SegmentOption(
+                    GlassStyle.TEXTURE_FLAT,
+                    stringRes(R.string.glass_texture_flat),
+                    leading = {
+                        GlassSwatch(
+                            Brush.linearGradient(listOf(Color(0xFFE9EAEE), Color(0xFFCFD2D8)))
+                        )
+                    }
+                )
+            ),
+            selected = look.glassTexture,
+            onSelect = { state.setGlassTexture(it) }
         )
         if (look.glassTexture == GlassStyle.TEXTURE_GLASS) {
             Spacer(Modifier.height(4.dp))
@@ -647,139 +848,204 @@ private fun GlassCard(state: AppState, look: Look, expanded: Boolean, onToggle: 
                 onCheckedChange = { state.setRim(it) }
             )
         }
+        Spacer(Modifier.height(10.dp))
+        LabeledSlider(
+            label = stringRes(R.string.alpha_label),
+            value = state.liveAlphaPercent ?: look.alpha,
+            valueText = alphaText,
+            onChange = { percent ->
+                state.touchPreview(WidgetPrefs.alphaForPercent(percent), percent)
+            },
+            onChangeFinished = { percent -> state.setAlpha(percent) },
+            // v3.1-beta4: 100% を超えて 300% まで。
+            range = WidgetPrefs.ALPHA_RANGE
+        )
+        // v2.1-beta5: ジャケットぼかしの彩度（0% = モノクロ、300% = ビビッド）。
+        if (look.bgAlbum) {
+            Spacer(Modifier.height(12.dp))
+            LabeledSlider(
+                label = stringRes(R.string.saturation_label),
+                value = saturationPercent,
+                valueText = saturationText,
+                onChange = { percent -> state.touchSaturation(percent) },
+                onChangeFinished = { percent -> state.setSaturation(percent) },
+                range = WidgetPrefs.SATURATION_RANGE
+            )
+            // v3.2: ぼかし具合（0% = くっきり / 100% = 強ぼかし）。
+            Spacer(Modifier.height(12.dp))
+            LabeledSlider(
+                label = stringRes(R.string.blur_label),
+                value = state.liveBlurPercent ?: look.blur,
+                valueText = stringRes(
+                    R.string.alpha_value_format,
+                    state.liveBlurPercent ?: look.blur
+                ),
+                onChange = { percent -> state.touchBlur(percent) },
+                onChangeFinished = { percent -> state.setBlur(percent) },
+                range = WidgetPrefs.BLUR_RANGE
+            )
+        }
     }
 }
 
 // ------------------------------------------------------------ Material 3 --
 
+/**
+ * v3.2-bate8: Material 3 の「デザイン」カード。
+ *
+ * 中身は **スタイル → 背景色 → テーマ色** だけ。ウィジェットの枠・ジャケ写の形・
+ * ボタンの枠は独立した「形」カード（[M3ShapeCard]）へ移した。
+ * 円形・レコードなどで効かない項目（背景）はこれまでどおり出さない。
+ */
 @Composable
-private fun M3ColorCard(state: AppState, look: Look, expanded: Boolean, onToggle: () -> Unit) {
+internal fun M3DesignCard(
+    state: AppState,
+    look: Look,
+    design: String,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
     ExpandableCard(
-        title = stringRes(R.string.m3_color_label),
-        summary = state.m3ColorLabel(look.m3Color),
-        expanded = expanded,
-        onToggle = onToggle,
-        modifier = Modifier.padding(top = 10.dp)
-    ) {
-        SegmentGroup(
-            options = listOf(
-                SegmentOption(M3Style.COLOR_DYNAMIC, stringRes(R.string.m3_color_dynamic), leading = { M3Swatch(M3Style.COLOR_DYNAMIC) }),
-                SegmentOption(M3Style.COLOR_AUTO, stringRes(R.string.m3_color_auto), leading = { M3Swatch(M3Style.COLOR_AUTO) }),
-                SegmentOption(M3Style.COLOR_ALBUM, stringRes(R.string.m3_color_album), leading = { M3Swatch(M3Style.COLOR_ALBUM) }),
-                SegmentOption(M3Style.COLOR_DARK, stringRes(R.string.m3_color_dark), leading = { M3Swatch(M3Style.COLOR_DARK) }),
-                SegmentOption(M3Style.COLOR_LIGHT, stringRes(R.string.m3_color_light), leading = { M3Swatch(M3Style.COLOR_LIGHT) })
-            ),
-            selected = look.m3Color,
-            onSelect = { state.setM3Color(it) }
-        )
-    }
-}
-
-@Composable
-private fun M3ContainerCard(state: AppState, look: Look, expanded: Boolean, onToggle: () -> Unit) {
-    ExpandableCard(
-        title = stringRes(R.string.m3_container_label),
-        summary = state.m3ContainerLabel(look.m3Container),
-        expanded = expanded,
-        onToggle = onToggle,
-        modifier = Modifier.padding(top = 10.dp)
-    ) {
-        SegmentGroup(
-            // v3.1-beta1: 3つの選択肢を カプセル → ラウンデッド → スクエア の順に統一。
-            options = listOf(
-                SegmentOption(M3Style.CONTAINER_PILL, stringRes(R.string.m3_container_pill), leading = { ShapeIcon(R.drawable.ic_menu_frame_pill) }),
-                SegmentOption(M3Style.CONTAINER_CARD, stringRes(R.string.m3_container_card), leading = { ShapeIcon(R.drawable.ic_menu_frame_card) }),
-                SegmentOption(M3Style.CONTAINER_SQUARE, stringRes(R.string.m3_container_square), leading = { ShapeIcon(R.drawable.ic_menu_frame_square) })
-            ),
-            selected = look.m3Container,
-            onSelect = { state.setM3Container(it) }
-        )
-    }
-}
-
-@Composable
-private fun M3ArtCard(state: AppState, look: Look, expanded: Boolean, onToggle: () -> Unit) {
-    ExpandableCard(
-        title = stringRes(R.string.m3_art_label),
-        summary = state.m3ArtLabel(look.m3Art),
-        expanded = expanded,
-        onToggle = onToggle,
-        modifier = Modifier.padding(top = 10.dp)
-    ) {
-        SegmentGroup(
-            options = listOf(
-                SegmentOption(M3Style.ART_CIRCLE, stringRes(R.string.m3_art_circle), leading = { ShapeIcon(R.drawable.ic_menu_shape_circle) }),
-                SegmentOption(M3Style.ART_SQUIRCLE, stringRes(R.string.m3_art_squircle), leading = { ShapeIcon(R.drawable.ic_menu_shape_round) }),
-                SegmentOption(M3Style.ART_SQUARE, stringRes(R.string.m3_art_square), leading = { ShapeIcon(R.drawable.ic_menu_shape_square) }),
-                SegmentOption(M3Style.ART_SCALLOP, stringRes(R.string.m3_art_scallop), leading = { ShapeIcon(R.drawable.ic_menu_shape_scallop) })
-            ),
-            selected = look.m3Art,
-            onSelect = { state.setM3Art(it) }
-        )
-    }
-}
-
-@Composable
-private fun M3ButtonCard(state: AppState, look: Look, expanded: Boolean, onToggle: () -> Unit) {
-    ExpandableCard(
-        title = stringRes(R.string.m3_button_label),
-        summary = state.m3ButtonLabel(look.m3Button),
-        expanded = expanded,
-        onToggle = onToggle,
-        modifier = Modifier.padding(top = 10.dp)
-    ) {
-        SegmentGroup(
-            options = listOf(
-                SegmentOption(M3Style.BUTTON_CIRCLE, stringRes(R.string.m3_button_circle), leading = { ShapeIcon(R.drawable.ic_menu_shape_circle) }),
-                SegmentOption(M3Style.BUTTON_ROUND, stringRes(R.string.m3_button_round), leading = { ShapeIcon(R.drawable.ic_menu_shape_round) }),
-                SegmentOption(M3Style.BUTTON_SQUARE, stringRes(R.string.m3_button_square), leading = { ShapeIcon(R.drawable.ic_menu_shape_square) }),
-                SegmentOption(M3Style.BUTTON_SCALLOP, stringRes(R.string.m3_button_scallop), leading = { ShapeIcon(R.drawable.ic_menu_shape_scallop) })
-            ),
-            selected = look.m3Button,
-            onSelect = { state.setM3Button(it) }
-        )
-    }
-}
-
-// ------------------------------------------------- v3.1 M3: スタイル選択 --
-
-@Composable
-private fun M3DesignCard(state: AppState, look: Look, expanded: Boolean, onToggle: () -> Unit) {
-    ExpandableCard(
-        title = stringRes(R.string.m3_design_label),
+        title = stringRes(R.string.design_card_title),
         summary = state.m3DesignLabel(look.design),
         expanded = expanded,
         onToggle = onToggle,
         modifier = Modifier.padding(top = 10.dp)
     ) {
-        SegmentGroup(
-            options = listOf(
-                SegmentOption(M3Design.CLASSIC, stringRes(R.string.design_classic),
-                    caption = stringRes(R.string.design_classic_hint)),
-                SegmentOption(M3Design.BLUR1, stringRes(R.string.design_blur1),
-                    caption = stringRes(R.string.design_blur1_hint)),
-                SegmentOption(M3Design.TWOTONE, stringRes(R.string.design_twotone),
-                    caption = stringRes(R.string.design_twotone_hint)),
-                SegmentOption(M3Design.CIRCLE, stringRes(R.string.design_circle),
-                    caption = stringRes(R.string.design_circle_hint)),
-                SegmentOption(M3Design.CIRCLE_ART, stringRes(R.string.design_circle_art),
-                    caption = stringRes(R.string.design_circle_art_hint)),
-                SegmentOption(M3Design.VINYL, stringRes(R.string.design_vinyl),
-                    caption = stringRes(R.string.design_vinyl_hint))
-            ),
-            selected = look.design,
-            onSelect = { state.setM3Design(it) }
-        )
-        // 2×2 以外ではレコードは標準に落ちるので、そのことを書いておく。
-        if (!M3Design.supports(look.design, previewWidthDp(state), state.sizeIndex >= 3)) {
-            Text(
-                stringRes(R.string.design_square_only),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 8.dp, top = 6.dp)
-            )
+        M3SectionLabel(stringRes(R.string.m3_style_label))
+        M3DesignOptions(state, look)
+        if (M3Design.showsBackground(design)) {
+            Spacer(Modifier.height(12.dp))
+            M3SectionLabel(stringRes(R.string.m3_bg_label))
+            M3BackgroundOptions(state, look)
         }
+        Spacer(Modifier.height(12.dp))
+        M3SectionLabel(stringRes(R.string.m3_color_label))
+        M3ColorOptions(state, look)
     }
+}
+
+/**
+ * v3.2-bate8: Material 3 の「形」カード。
+ *
+ * ウィジェットの形（枠）・ジャケ写の形・ボタンの形（枠）をここにまとめる。
+ * 円形・レコードは形を自分で決めるので、枠の項目は出さない。
+ */
+@Composable
+internal fun M3ShapeCard(
+    state: AppState,
+    look: Look,
+    design: String,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    ExpandableCard(
+        title = stringRes(R.string.shape_card_title),
+        summary = state.m3ContainerLabel(look.m3Container),
+        expanded = expanded,
+        onToggle = onToggle,
+        modifier = Modifier.padding(top = 10.dp)
+    ) {
+        if (M3Design.showsShapeSettings(design)) {
+            M3SectionLabel(stringRes(R.string.m3_container_label))
+            M3ContainerOptions(state, look)
+            Spacer(Modifier.height(12.dp))
+        }
+        M3SectionLabel(stringRes(R.string.m3_art_label))
+        M3ArtOptions(state, look)
+        Spacer(Modifier.height(12.dp))
+        M3SectionLabel(stringRes(R.string.m3_button_label))
+        M3ButtonOptions(state, look)
+    }
+}
+
+@Composable
+private fun M3SectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
+    )
+}
+
+@Composable
+private fun M3DesignOptions(state: AppState, look: Look) {
+    SegmentGroup(
+        options = listOf(
+            SegmentOption(M3Design.CLASSIC, stringRes(R.string.design_classic)),
+            SegmentOption(M3Design.BLUR1, stringRes(R.string.design_blur1)),
+            SegmentOption(M3Design.TWOTONE, stringRes(R.string.design_twotone)),
+            SegmentOption(M3Design.CIRCLE, stringRes(R.string.design_circle)),
+            SegmentOption(M3Design.CIRCLE_ART, stringRes(R.string.design_circle_art)),
+            SegmentOption(M3Design.VINYL, stringRes(R.string.design_vinyl))
+        ),
+        selected = look.design,
+        onSelect = { state.setM3Design(it) }
+    )
+    if (!M3Design.supports(look.design, previewWidthDp(state), state.sizeIndex >= 3)) {
+        Text(
+            stringRes(R.string.design_square_only),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, top = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun M3ColorOptions(state: AppState, look: Look) {
+    SegmentGroup(
+        options = listOf(
+            SegmentOption(M3Style.COLOR_DYNAMIC, stringRes(R.string.m3_color_dynamic), leading = { M3Swatch(M3Style.COLOR_DYNAMIC) }),
+            SegmentOption(M3Style.COLOR_AUTO, stringRes(R.string.m3_color_auto), leading = { M3Swatch(M3Style.COLOR_AUTO) }),
+            SegmentOption(M3Style.COLOR_ALBUM, stringRes(R.string.m3_color_album), leading = { M3Swatch(M3Style.COLOR_ALBUM) }),
+            SegmentOption(M3Style.COLOR_DARK, stringRes(R.string.m3_color_dark), leading = { M3Swatch(M3Style.COLOR_DARK) }),
+            SegmentOption(M3Style.COLOR_LIGHT, stringRes(R.string.m3_color_light), leading = { M3Swatch(M3Style.COLOR_LIGHT) })
+        ),
+        selected = look.m3Color,
+        onSelect = { state.setM3Color(it) }
+    )
+}
+
+@Composable
+private fun M3ContainerOptions(state: AppState, look: Look) {
+    SegmentGroup(
+        // カプセル → ラウンデッド → スクエア の順に統一。
+        options = listOf(
+            SegmentOption(M3Style.CONTAINER_PILL, stringRes(R.string.m3_container_pill), leading = { ShapeIcon(R.drawable.ic_menu_frame_pill) }),
+            SegmentOption(M3Style.CONTAINER_CARD, stringRes(R.string.m3_container_card), leading = { ShapeIcon(R.drawable.ic_menu_frame_card) }),
+            SegmentOption(M3Style.CONTAINER_SQUARE, stringRes(R.string.m3_container_square), leading = { ShapeIcon(R.drawable.ic_menu_frame_square) })
+        ),
+        selected = look.m3Container,
+        onSelect = { state.setM3Container(it) }
+    )
+}
+
+@Composable
+private fun M3ArtOptions(state: AppState, look: Look) {
+    SegmentGroup(
+        options = listOf(
+            SegmentOption(M3Style.ART_CIRCLE, stringRes(R.string.m3_art_circle), leading = { ShapeIcon(R.drawable.ic_menu_shape_circle) }),
+            SegmentOption(M3Style.ART_SQUIRCLE, stringRes(R.string.m3_art_squircle), leading = { ShapeIcon(R.drawable.ic_menu_shape_round) }),
+            SegmentOption(M3Style.ART_SQUARE, stringRes(R.string.m3_art_square), leading = { ShapeIcon(R.drawable.ic_menu_shape_square) })
+        ),
+        selected = look.m3Art,
+        onSelect = { state.setM3Art(it) }
+    )
+}
+
+@Composable
+private fun M3ButtonOptions(state: AppState, look: Look) {
+    SegmentGroup(
+        options = listOf(
+            SegmentOption(M3Style.BUTTON_CIRCLE, stringRes(R.string.m3_button_circle), leading = { ShapeIcon(R.drawable.ic_menu_shape_circle) }),
+            SegmentOption(M3Style.BUTTON_ROUND, stringRes(R.string.m3_button_round), leading = { ShapeIcon(R.drawable.ic_menu_shape_round) }),
+            SegmentOption(M3Style.BUTTON_SQUARE, stringRes(R.string.m3_button_square), leading = { ShapeIcon(R.drawable.ic_menu_shape_square) })
+        ),
+        selected = look.m3Button,
+        onSelect = { state.setM3Button(it) }
+    )
 }
 
 private fun previewWidthDp(state: AppState): Float = when (state.sizeIndex) {
@@ -788,86 +1054,68 @@ private fun previewWidthDp(state: AppState): Float = when (state.sizeIndex) {
     else -> 340f
 }
 
-// --------------------------------------------- v3.1 M3: 背景色ソース --
-
 @Composable
-private fun M3BackgroundCard(state: AppState, look: Look, expanded: Boolean, onToggle: () -> Unit) {
-    val summary = state.m3BgLabel(look.m3Bg) +
-        if (look.m3Bg == M3Background.MANUAL) {
-            String.format(" ・ #%06X", look.m3Manual and 0xFFFFFF)
-        } else {
-            ""
-        }
-    ExpandableCard(
-        title = stringRes(R.string.m3_bg_label),
-        summary = summary,
-        expanded = expanded,
-        onToggle = onToggle,
-        modifier = Modifier.padding(top = 10.dp)
-    ) {
-        SegmentGroup(
-            // v3.1-beta11: 「ぼかし背景」（M3Background.BLUR）は外した。
-            // 「ぼかし V1」スタイルと同じ見た目になり、選ぶ意味が重複していたため。
-            options = listOf(
-                SegmentOption(M3Background.DYNAMIC, stringRes(R.string.m3_bg_dynamic),
-                    leading = { M3Swatch(M3Style.COLOR_DYNAMIC) }),
-                SegmentOption(M3Background.ALBUM, stringRes(R.string.m3_bg_album),
-                    leading = { M3Swatch(M3Style.COLOR_ALBUM) }),
-                SegmentOption(M3Background.TWOTONE, stringRes(R.string.m3_bg_twotone),
-                    leading = { AlbumSwatch() }),
-                SegmentOption(M3Background.NONE, stringRes(R.string.m3_bg_none),
-                    leading = { GlassSwatch(Brush.linearGradient(listOf(Color(0x22FFFFFF), Color(0x08FFFFFF))), ring = true) }),
-                SegmentOption(M3Background.MANUAL, stringRes(R.string.m3_bg_manual),
-                    leading = {
-                        Box(
-                            Modifier.size(22.dp).clip(CircleShape)
-                                .background(Color(look.m3Manual))
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                        )
-                    })
-            ),
-            selected = look.m3Bg,
-            onSelect = { state.setM3BgSource(it) }
-        )
-        Text(
-            stringRes(R.string.m3_bg_hint),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp, top = 6.dp)
-        )
+private fun M3BackgroundOptions(state: AppState, look: Look) {
+    SegmentGroup(
+        // 「ぼかし背景」は「ぼかし V1」と同じ見た目になるので外している。
+        options = listOf(
+            SegmentOption(M3Background.DYNAMIC, stringRes(R.string.m3_bg_dynamic),
+                leading = { M3Swatch(M3Style.COLOR_DYNAMIC) }),
+            SegmentOption(M3Background.ALBUM, stringRes(R.string.m3_bg_album),
+                leading = { M3Swatch(M3Style.COLOR_ALBUM) }),
+            SegmentOption(M3Background.TWOTONE, stringRes(R.string.m3_bg_twotone),
+                leading = { AlbumSwatch() }),
+            SegmentOption(M3Background.NONE, stringRes(R.string.m3_bg_none),
+                leading = { GlassSwatch(Brush.linearGradient(listOf(Color(0x22FFFFFF), Color(0x08FFFFFF))), ring = true) }),
+            SegmentOption(M3Background.MANUAL, stringRes(R.string.m3_bg_manual),
+                leading = {
+                    Box(
+                        Modifier.size(22.dp).clip(CircleShape)
+                            .background(Color(look.m3Manual))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                    )
+                })
+        ),
+        selected = look.m3Bg,
+        onSelect = { state.setM3BgSource(it) }
+    )
+    Text(
+        stringRes(R.string.m3_bg_hint),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 8.dp, top = 6.dp)
+    )
 
-        // 手動カラー: RGB スライダー（動かすたびにプレビューへ反映）。
-        if (look.m3Bg == M3Background.MANUAL) {
-            val rgb = listOf((look.m3Manual shr 16) and 0xFF, (look.m3Manual shr 8) and 0xFF, look.m3Manual and 0xFF)
-            var r by remember(rgb) { mutableIntStateOf(rgb[0]) }
-            var g by remember(rgb) { mutableIntStateOf(rgb[1]) }
-            var b by remember(rgb) { mutableIntStateOf(rgb[2]) }
-            Spacer(Modifier.height(10.dp))
-            M3RgbSlider(label = stringRes(R.string.rgb_r), value = r) {
-                r = it; state.setM3ManualColor(r, g, b)
-            }
-            M3RgbSlider(label = stringRes(R.string.rgb_g), value = g) {
-                g = it; state.setM3ManualColor(r, g, b)
-            }
-            M3RgbSlider(label = stringRes(R.string.rgb_b), value = b) {
-                b = it; state.setM3ManualColor(r, g, b)
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    Modifier.size(30.dp).clip(CircleShape)
-                        .background(Color(r, g, b))
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    String.format("#%02X%02X%02X", r, g, b),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+    if (look.m3Bg == M3Background.MANUAL) {
+        val rgb = listOf((look.m3Manual shr 16) and 0xFF, (look.m3Manual shr 8) and 0xFF, look.m3Manual and 0xFF)
+        var r by remember(rgb) { mutableIntStateOf(rgb[0]) }
+        var g by remember(rgb) { mutableIntStateOf(rgb[1]) }
+        var b by remember(rgb) { mutableIntStateOf(rgb[2]) }
+        Spacer(Modifier.height(10.dp))
+        M3RgbSlider(label = stringRes(R.string.rgb_r), value = r) {
+            r = it; state.setM3ManualColor(r, g, b)
+        }
+        M3RgbSlider(label = stringRes(R.string.rgb_g), value = g) {
+            g = it; state.setM3ManualColor(r, g, b)
+        }
+        M3RgbSlider(label = stringRes(R.string.rgb_b), value = b) {
+            b = it; state.setM3ManualColor(r, g, b)
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(30.dp).clip(CircleShape)
+                    .background(Color(r, g, b))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                String.format("#%02X%02X%02X", r, g, b),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -899,6 +1147,52 @@ private fun M3RgbSlider(label: String, value: Int, onChange: (Int) -> Unit) {
 }
 
 // ------------------------------------------------------------- 小さな見本 --
+
+/**
+ * v3.2: 3択までの短い選択肢を、横一列の小さなチップで選ぶ。
+ *
+ * [SegmentGroup] は1行 54dp の縦並びなので、文字色・切り替えのような短い
+ * 3択が 3 行ぶんの高さを占めてしまう。ここでは 44dp の横並びにして、
+ * 「項目をごちゃつかせない」ようにしている。
+ */
+@Composable
+private fun CompactSegment(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        options.forEach { (value, label) ->
+            val isSelected = value == selected
+            val bg by androidx.compose.animation.animateColorAsState(
+                if (isSelected) MaterialTheme.colorScheme.secondaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHighest,
+                label = "compactSegmentBg"
+            )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(bg)
+                    .clickable { onSelect(value) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer
+                    else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun StandardSwatch() {

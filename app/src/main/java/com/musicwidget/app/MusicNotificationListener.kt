@@ -30,37 +30,136 @@ class MusicNotificationListener : NotificationListenerService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
-     * v3.1-beta1 / v3.1-beta8: 再生バーの1秒更新。
+     * v3.1-beta1 / v3.1-beta8 / v3.2-bate2: 再生バーと歌詞の定期更新。
      *
-     * 「再生中（STATE_PLAYING）・バー表示 ON・画面 ON・ウィジェット設置済み」を
-     * 満たすときだけ 1秒ごとに動き、ウィジェット全体ではなくバー（widget_progress）
-     * だけを部分的に差し替える。毎ティックで再生位置をセッションから読み直して
-     * 補正し（[NowPlaying.syncPosition]）、停止した瞬間・画面が消えた瞬間に
-     * [stopProgressTicker] で即座に止まる。
+     * 「再生中（STATE_PLAYING）・バーまたは歌詞が ON・画面 ON・ウィジェット設置済み」
+     * を満たすときだけ動き、ウィジェット全体ではなくバー（widget_progress）と
+     * 歌詞（widget_lyric_*）だけを部分的に差し替える。
+     *
+     * v3.2-bate2: 歌詞が ON のときは **0.25 秒おき** に再生位置を見て、
+     * **表示する行が変わった瞬間だけ** 描き直す。バーは従来どおり約1秒おき
+     * （見えるペースで十分なので、IPC を増やさない）。これまで 1秒に1回
+     * だけだったため、行の切り替わりが最大1秒以上遅れていた。
      */
+    private var lastLineKey: String? = null
+    private var lastBarAt = 0L
+
     private val progressTicker = object : Runnable {
         override fun run() {
-            if (!shouldTickProgress()) {
+            if (!shouldTick()) {
                 stopProgressTicker()
                 return
             }
-            // 1秒ごとに本物の再生位置へ合わせる（ドリフト防止）。
+            // 毎ティック、本物の再生位置へ合わせる（ドリフト防止）。
             NowPlaying.syncPosition(controller?.playbackState)
-            if (!shouldTickProgress()) {
-                stopProgressTicker()
-                return
+            // v3.2-bate6: Music Now は、ウィジェットの設定（バー・歌詞）に関係なく、
+            // 再生中は1秒ごとに集計する。
+            observeAtMusic()
+            val app = this@MusicNotificationListener
+            // v3.2-bate15: 画面 OFF 中（や、バー・歌詞が両方 OFF のとき）は
+            // ここが false になる。以前は return して **次のティックを予約して
+            // いなかった** ため、画面を消した瞬間に at Music の集計が止まっていた
+            // （1秒更新の停止＝ティッカー自体の停止、になっていた）。
+            // いまは描き直さずに、集計のためだけに 1秒ティックを続ける。
+            val progressTicking = shouldTickProgress()
+            val lyrics = WidgetPrefs.showLyrics(app)
+            if (progressTicking) {
+                val progress = WidgetPrefs.showProgress(app)
+                val now = android.os.SystemClock.elapsedRealtime()
+                val lineKey = if (lyrics) LyricsRepository.lineKey(app) else null
+                val lineChanged = lineKey != lastLineKey
+                val barDue = progress && (lastBarAt == 0L || now - lastBarAt >= ProgressSync.TICK_MS)
+                if (lineChanged || barDue) {
+                    lastLineKey = lineKey
+                    if (progress) lastBarAt = now
+                    WidgetUpdater.updateProgressOnly(app, lyricChanged = lineChanged && lineKey != null)
+                }
             }
-            WidgetUpdater.updateProgressOnly(this@MusicNotificationListener)
-            mainHandler.postDelayed(this, ProgressSync.TICK_MS)
+            mainHandler.postDelayed(this, ProgressSync.nextTickDelayMs(progressTicking, lyrics))
         }
+    }
+
+    /** 再生中で、ウィジェットのバー／歌詞を更新する条件を満たすか。 */
+    private fun shouldTickProgress(): Boolean = ProgressSync.shouldTick(
+        playing = NowPlaying.isPlaying && NowPlaying.hasSession,
+        // v3.2: 歌詞だけ ON（再生バーは OFF）でも、行が進むように1秒ティックを回す。
+        showProgress = WidgetPrefs.showProgress(this) || WidgetPrefs.showLyrics(this),
+        interactive = isInteractive(),
+        hasPlacedWidgets = WidgetUpdater.hasPlacedWidgets(this)
+    )
+
+    /**
+     * v3.2-bate6: Music Now の集計だけを続けるか。
+     * 画面が消えていても、再生中なら数える（Doze では遅くなるが、位置の差で補う）。
+     */
+    private fun shouldTickMusicNow(): Boolean = ProgressSync.shouldTrackMusicNow(
+        atMusicOn = WidgetPrefs.atMusicEnabled(this),
+        playing = NowPlaying.isPlaying,
+        hasSession = NowPlaying.hasSession,
+        hasTitle = NowPlaying.title.isNotBlank()
+    )
+
+    /**
+     * v3.2-bate13: at Music の集計を1回進める。
+     *
+     * 設定 > at Music が OFF のときは [MusicNowRepository.observe] を呼ばない
+     * （集計を止める）。保存済みの集計には触らない。
+     */
+    private fun observeAtMusic() {
+        if (!WidgetPrefs.atMusicEnabled(this)) return
+        try {
+            // v3.2: 集計は NowPlaying が補正した位置ではなく、セッションが返す
+            // **生の PlaybackState**（位置・その更新時刻・速度・状態）で行う。
+            // 位置を書いた時刻からの経過を足せるので、Doze でティックが数十秒
+            // 遅れても、その間に実際に進んだ分を数えられる。
+            val state = controller?.playbackState
+            val playing = state?.state == PlaybackState.STATE_PLAYING
+            val speed = state?.playbackSpeed ?: 1f
+            MusicNowRepository.observe(
+                this,
+                NowPlaying.title,
+                NowPlaying.artist,
+                NowPlaying.durationMs,
+                playing,
+                state?.position ?: -1L,
+                NowPlaying.albumArtFor(NowPlaying.title, NowPlaying.artist),
+                positionUpdatedAtMs = state?.lastPositionUpdateTime ?: -1L,
+                playbackSpeed = if (speed > 0f) speed else 1f
+            )
+        } catch (t: Throwable) {
+            // 集計の失敗で再生監視を止めない。
+        }
+    }
+
+    private fun shouldTick(): Boolean = shouldTickProgress() || shouldTickMusicNow()
+
+    /** Music Now も止めてよければ、ティッカーを止める。 */
+    private fun stopProgressTickerIfNoTracking() {
+        if (!shouldTickMusicNow()) stopProgressTicker()
     }
 
     /** 画面の ON / OFF で1秒更新をすぐ止める／再開する。 */
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_ON -> syncProgressTicker()
-                Intent.ACTION_SCREEN_OFF -> stopProgressTicker()
+                Intent.ACTION_SCREEN_ON -> {
+                    // v3.2-bate14: 長時間の画面 OFF（Doze）明けは、再生位置の基準が
+                    // ずれている。ここでセッションの実値に合わせ直してから
+                    // ティッカーを回す（以前は基準が古いままで、歌詞の行が
+                    // 進まない・止まったように見えることがあった）。
+                    val service = this@MusicNotificationListener
+                    NowPlaying.syncPosition(controller?.playbackState)
+                    // プロセスが回収されていれば歌詞も消えている。取り直す。
+                    try {
+                        LyricsRepository.ensure(service)
+                    } catch (t: Throwable) {
+                        // 取得の失敗で画面 ON の処理を止めない。
+                    }
+                    syncProgressTicker()
+                }
+                // v3.2-bate15: 画面 OFF でも、at Music の集計中（再生中・ON）なら
+                // ティッカーは止めない。止めるのは集計も不要なときだけ。
+                Intent.ACTION_SCREEN_OFF -> stopProgressTickerIfNoTracking()
             }
         }
     }
@@ -70,18 +169,14 @@ class MusicNotificationListener : NotificationListenerService() {
         return power?.isInteractive ?: true
     }
 
-    private fun shouldTickProgress(): Boolean = ProgressSync.shouldTick(
-        playing = NowPlaying.isPlaying && NowPlaying.hasSession,
-        showProgress = WidgetPrefs.showProgress(this),
-        interactive = isInteractive(),
-        hasPlacedWidgets = WidgetUpdater.hasPlacedWidgets(this)
-    )
-
-    /** 条件を満たすときだけ1秒ティックを走らせる（何度呼んでもよい）。 */
+    /** 条件を満たすときだけティックを走らせる（何度呼んでもよい）。 */
     private fun syncProgressTicker() {
         mainHandler.removeCallbacks(progressTicker)
-        if (shouldTickProgress()) {
-            mainHandler.postDelayed(progressTicker, ProgressSync.TICK_MS)
+        if (shouldTick()) {
+            // 再開した直後は、状態が変わっていなくても1回は描き直す。
+            lastLineKey = null
+            lastBarAt = 0L
+            mainHandler.postDelayed(progressTicker, ProgressSync.LYRIC_TICK_MS)
         }
     }
 
@@ -117,12 +212,31 @@ class MusicNotificationListener : NotificationListenerService() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
             NowPlaying.hasSession = true
             NowPlaying.applyMetadata(metadata)
+            // v3.2-bate6: 曲が変わったら、Music Now のセッションを切り替える。
+            // v3.2-bate13: at Music が OFF のときは何もしない。
+            if (WidgetPrefs.atMusicEnabled(this@MusicNotificationListener)) {
+                try {
+                    // v3.2-bate15: 直前の曲の最後の端数（0〜1秒）は、この中で
+                    // 曲を切り替える前に足す（画面 OFF 中でも取りこぼさない）。
+                    MusicNowRepository.onTrackChanged(
+                        this@MusicNotificationListener,
+                        NowPlaying.title,
+                        NowPlaying.artist,
+                        NowPlaying.albumArtFor(NowPlaying.title, NowPlaying.artist),
+                        NowPlaying.durationMs
+                    )
+                } catch (t: Throwable) {
+                    // 集計の失敗で再生監視を止めない。
+                }
+            }
             pushUpdate()
         }
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
             NowPlaying.hasSession = true
             NowPlaying.applyPlaybackState(state)
+            // v3.2-bate6: 一時停止した時点で、Music Now の位置の基準を捨てる。
+            observeAtMusic()
             pushUpdate()
             // v3.1-beta1: 再生が始まったら1秒更新を開始、止まったら即停止。
             syncProgressTicker()
@@ -130,6 +244,15 @@ class MusicNotificationListener : NotificationListenerService() {
 
         override fun onSessionDestroyed() {
             detach()
+            // v3.2: セッションが消えたら、最後に観測できた位置までで締める。
+            // それ以上は足さない（読めない時間を推測して水増ししない）。
+            if (WidgetPrefs.atMusicEnabled(this@MusicNotificationListener)) {
+                try {
+                    MusicNowRepository.onSessionLost(this@MusicNotificationListener)
+                } catch (t: Throwable) {
+                    // 集計の失敗で再生監視を止めない。
+                }
+            }
             NowPlaying.clear()
             pushUpdate()
         }
@@ -224,6 +347,16 @@ class MusicNotificationListener : NotificationListenerService() {
         }
         NowPlaying.applyMetadata(current.metadata)
         NowPlaying.applyPlaybackState(current.playbackState)
+        // v3.2-bate14: セッションに再接続した直後は、再生位置の基準を実値へ
+        // 合わせ直す（前のセッションの基準のままだと、歌詞の行がずれたまま）。
+        NowPlaying.syncPosition(current.playbackState)
+        try {
+            LyricsRepository.ensure(this)
+        } catch (t: Throwable) {
+            // 歌詞の取り直しに失敗しても、再生監視は続ける。
+        }
+        // v3.2-bate6: 画面を開いたとき・通知が来たときに、Music Now の状態も1回見る。
+        observeAtMusic()
         pushUpdate()
     }
 
@@ -255,7 +388,7 @@ class MusicNotificationListener : NotificationListenerService() {
     }
 
     private fun pushUpdate() {
-        WidgetUpdater.updateAll(this)
+        WidgetUpdater.updateAllAsync(this)
         syncProgressTicker()
     }
 

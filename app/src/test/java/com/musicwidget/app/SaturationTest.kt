@@ -5,10 +5,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * v2.1-beta5: ジャケ写ぼかしの彩度スライダー。
+ * v3.2: ジャケ写ぼかしの彩度スライダー。
  *
- * 0% = モノクロ、100% ≈ 1.2 倍、130%（初期値）≈ 1.56 倍（beta3.0.4 までの
- * 見た目と同じ）、300% = 3.6 倍（しっかりビビッド。v3.1-beta5 で上限を 300% へ）。
+ * 本人の「300% にしても薄い」を受けて上側を広げたが、v3.2-bate2 で 6.7 倍は
+ * カラフルなジャケ写で蛍光色に飛びすぎる（実機動画）と分かったので、
+ *   0% = モノクロ / 100% = 1.25 倍 / 300% = 4.6 倍 に落ち着かせた。
  */
 class SaturationTest {
 
@@ -18,17 +19,23 @@ class SaturationTest {
     }
 
     @Test
-    fun defaultMatchesThePreviousLook() {
-        // v2.1-beta3.0.4 の芯の彩度は 1.55 倍。初期値 130% でそこに戻る。
-        val f = WidgetPrefs.saturationFactor(WidgetPrefs.DEFAULT_SATURATION_PERCENT)
-        assertEquals(1.56f, f, 0.02f)
+    fun hundredIsSlightlyVivid() {
+        // v3.2-bate2: 100% はジャケ写そのままではなく、少しだけ色を起こした 1.25 倍。
+        assertEquals(1.25f, WidgetPrefs.saturationFactor(100), 0.0001f)
     }
 
     @Test
-    fun topOfTheRangeIsVivid() {
+    fun defaultIsNotTooStrong() {
+        // 初期値 130% は約 1.75 倍（bate1 の 2.15 倍は濃すぎた）。
+        val f = WidgetPrefs.saturationFactor(WidgetPrefs.DEFAULT_SATURATION_PERCENT)
+        assertTrue("factor=$f", f in 1.7f..1.8f)
+    }
+
+    @Test
+    fun topOfTheRangeIsVividButNotNeon() {
+        // v3.2-bate2: 300% は 4.6 倍。6.7 倍は蛍光ネオン色に飛びすぎた。
         val f = WidgetPrefs.saturationFactor(WidgetPrefs.SATURATION_RANGE.last)
-        assertTrue("factor=$f", f >= 3.0f)
-        assertTrue("factor=$f", f <= 3.8f)
+        assertTrue("factor=$f", f in 4.5f..4.7f)
     }
 
     @Test
@@ -48,6 +55,14 @@ class SaturationTest {
             WidgetPrefs.saturationFactor(WidgetPrefs.SATURATION_RANGE.last),
             WidgetPrefs.saturationFactor(9999),
             0.0001f
+        )
+    }
+
+    @Test
+    fun theBitmapPipelineAcceptsTheWholeRange() {
+        // ColorMatrix に渡すときの頭打ち（7.2）が、300% の 4.6 を切り捨てないこと。
+        assertTrue(
+            WidgetBackground.SATURATION_MAX >= WidgetPrefs.saturationFactor(300) + 0.4f
         )
     }
 }

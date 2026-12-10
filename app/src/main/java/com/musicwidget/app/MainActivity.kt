@@ -24,16 +24,12 @@ import androidx.compose.runtime.remember
  * 決済 Now Bar（nowbar-pay-notifier）と同じ **`ComponentActivity` +
  * `enableEdgeToEdge()`** に揃えた。AppCompat の画面まわりの仕組み
  * （夜間モードの差し替え・動的カラー適用）は Compose 側で完結させている。
- *
- * v3.1.4: Android 13 以上の初回起動で、通知の許可（`POST_NOTIFICATIONS`）を
- * 一度だけ聞く。新しい版のお知らせにだけ使うので、断られてもアプリのほかの
- * 部分はそのまま動く（二度目からは聞き直さない）。
  */
 class MainActivity : ComponentActivity() {
 
     private var appState: AppState? = null
 
-    /** 通知の許可を聞いた結果。何もしない（許可の有無はその都度読む）。 */
+    /** v3.1.4 移植: 通知の許可を聞いた結果（許可の有無はその都度読む）。 */
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             Log.i("MainActivity", "notification permission granted=$granted")
@@ -63,12 +59,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * v3.1.4: 初回起動で一度だけ、通知の許可を聞く。
-     *
-     * すでに許可済み・下の API ・一度聞いたあと（拒否を含む）は何もしない。
-     * 起動時に聞くと「許可してもいい？」が画面の上に出るだけで、他の操作は
-     * 止めない。許可が要るのは新しい版のお知らせだけで、断られても
-     * ウィジェットの「更新あり」ドットは変わらず出る。
+     * v3.1.4 移植: 初回起動で一度だけ、通知の許可を聞く。
+     * すでに許可済み・Android 12 以下・一度聞いたあと（拒否を含む）は何もしない。
      */
     private fun askForNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -78,8 +70,8 @@ class MainActivity : ComponentActivity() {
             if (granted) Log.i("MainActivity", "notifications already allowed")
             return
         }
-        // 先に「聞いた」を残す。許可ダイアログから戻る前にプロセスが死んでも、
-        // 次の起動でまた出る、という往復を避ける。
+        // 許可ダイアログから戻る前にプロセスが死んでも、次の起動でまた出ないように
+        // 「聞いた」を先に残す。
         NotificationPermission.markAsked(this)
         runCatching { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
             .onFailure { Log.w("MainActivity", "permission request failed", it) }
@@ -87,8 +79,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // v3.1.3: ウィジェットの「更新あり」ドットから開かれたとき。
-        // refresh() が EXTRA_OPEN_UPDATE を読んで、更新確認ダイアログを出す。
+        // v3.1.3 移植: ウィジェットの更新ドットから開かれたとき。
         setIntent(intent)
         runCatching { appState?.refresh() }
             .onFailure { Log.w("MainActivity", "refresh failed", it) }
@@ -103,8 +94,8 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         /**
-         * v3.1.3: 「開いたら更新確認ダイアログを出す」という合図。
-         * ウィジェットの更新ありドットの PendingIntent がこれを付けて起動する。
+         * v3.1.3 移植: 「開いたら更新確認ダイアログを出す」合図。
+         * ウィジェットの更新ドットの PendingIntent がこれを付けて起動する。
          */
         const val EXTRA_OPEN_UPDATE = "com.musicwidget.app.extra.OPEN_UPDATE"
     }

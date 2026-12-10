@@ -38,12 +38,12 @@ class MediaActionReceiver : BroadcastReceiver() {
             // セッションが無い: ビルドが落ちた / タスクキルされた直後など。
             // キーは送らず、最後に使った音楽アプリだけを起こす（v2.0-beta3）。
             wakeUpLastPlayer(app)
-            WidgetUpdater.updateAll(app)
+            WidgetUpdater.updateAllAsync(app)
 
             val pending = goAsync()
             handler.postDelayed({
                 NowPlaying.refresh(app)
-                WidgetUpdater.updateAll(app)
+                WidgetUpdater.updateAllAsync(app)
                 pending.finish()
             }, WAKE_DELAY_MS)
             return
@@ -52,13 +52,13 @@ class MediaActionReceiver : BroadcastReceiver() {
         WidgetPrefs.setLastMusicPackage(app, controller.packageName)
         sendToSession(app, controller, action)
 
-        WidgetUpdater.updateAll(app)
+        WidgetUpdater.updateAllAsync(app)
 
         // 本物の再生状態が届くのを待って、もう一度だけ描き直す。
         val pending = goAsync()
         handler.postDelayed({
             NowPlaying.refresh(app)
-            WidgetUpdater.updateAll(app)
+            WidgetUpdater.updateAllAsync(app)
             pending.finish()
         }, REFRESH_DELAY_MS)
     }

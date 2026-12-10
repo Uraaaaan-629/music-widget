@@ -9,6 +9,8 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Shader
 
@@ -30,18 +32,41 @@ object WidgetBackground {
      */
     private const val CACHE_LIMIT = 40
 
+    /**
+     * v3.2-bate3: 枚数ではなく **バイト数** で古いものを追い出す。
+     *
+     * ぼかしはサイズと解像度で 1枚 100KB〜1MB になり、40枚を数で抱えると
+     * 数MB〜数十MB になっていた（低メモリ端末でプレビューや曲送りが重い）。
+     * アクセス順の LinkedHashMap にして、合計が上限を超えたら一番古いものから
+     * 捨てる。
+     */
+    private const val CACHE_BYTES_LIMIT = 24 * 1024 * 1024
+
     /** 480px keeps a 1dp rim sharp after the launcher scales it up. */
     private const val GLASS_WIDTH_PX = 480
 
-    private val cache = HashMap<String, Bitmap>()
+    private val cache = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
+    private var cacheBytes = 0L
+
+    private fun bytesOf(bitmap: Bitmap): Long =
+        (bitmap.rowBytes.toLong() * bitmap.height).coerceAtLeast(1L)
 
     /** 先読みスレッドと本番（メインスレッド）の両方から触るので、ロックして使う。 */
     private fun cacheGet(key: String): Bitmap? = synchronized(cache) { cache[key] }
 
     private fun cachePut(key: String, bitmap: Bitmap) {
         synchronized(cache) {
-            if (cache.size >= CACHE_LIMIT) cache.clear()
+            cache.remove(key)?.let { cacheBytes -= bytesOf(it) }
             cache[key] = bitmap
+            cacheBytes += bytesOf(bitmap)
+            val iterator = cache.entries.iterator()
+            while ((cacheBytes > CACHE_BYTES_LIMIT || cache.size > CACHE_LIMIT) &&
+                iterator.hasNext()
+            ) {
+                val eldest = iterator.next()
+                cacheBytes -= bytesOf(eldest.value)
+                iterator.remove()
+            }
         }
     }
 
@@ -68,6 +93,36 @@ object WidgetBackground {
      *        dark body, so the bottom gets a little extra weight)
      * @param rim false hides the border and keeps only the sheen
      */
+    /**
+     * v3.2-bate6: One UI のシェイプを付けた「白い面」1枚。
+     *
+     * 標準のときは drawable（widget_bg_card / widget_bg_pill）をそのまま使うが、
+     * リーフ・しずく・まるは角ごとに半径が違うので、ここでビットマップに描く。
+     * 色は WidgetUpdater が setColorFilter で乗せる（drawable と同じ扱い）。
+     */
+    fun oneUiSurface(
+        widthDp: Float,
+        heightDp: Float,
+        radiusDp: Float?,
+        shape: String
+    ): Bitmap {
+        val normalized = OneUiShape.normalize(shape)
+        val width = (widthDp * 2f).toInt().coerceIn(96, 720)
+        val perDp = width / widthDp.coerceAtLeast(1f)
+        val height = (heightDp * perDp).toInt().coerceAtLeast(24)
+        val key = "s|$widthDp|$heightDp|$radiusDp|$normalized"
+        cacheGet(key)?.let { return it }
+        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val radii = OneUiShape.radiiPx(widthDp, heightDp, radiusDp, normalized, perDp)
+        canvas.drawPath(
+            OneUiShape.path(width.toFloat(), height.toFloat(), radii),
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+        )
+        cachePut(key, output)
+        return output
+    }
+
     fun glass(
         widthDp: Float,
         heightDp: Float,
@@ -78,10 +133,13 @@ object WidgetBackground {
          * ミルク（白いヴェール）の色。null で従来の濃さ。ジャケ写ぼかしの
          * 上では写真の彩度を起こすため、薄めの値を渡す（v2.1）。
          */
-        milk: Int? = null
+        milk: Int? = null,
+        /** v3.2-bate6: One UI のシェイプ（角ごとの半径）。 */
+        shape: String = OneUiShape.STANDARD
     ): Bitmap {
         val milkColor = milk ?: if (darkSurface) 0x1FFFFFFF else 0x1AFFFFFF
-        val key = "g|$widthDp|$heightDp|$radiusDp|$darkSurface|$rim|$milkColor"
+        val normalizedShape = OneUiShape.normalize(shape)
+        val key = "g|$widthDp|$heightDp|$radiusDp|$darkSurface|$rim|$milkColor|$normalizedShape"
         cacheGet(key)?.let { return it }
 
         val width = GLASS_WIDTH_PX
@@ -90,13 +148,12 @@ object WidgetBackground {
         val w = width.toFloat()
         val h = height.toFloat()
         val radius = (radiusDp?.let { it * perDp } ?: (h / 2f)).coerceAtMost(h / 2f)
+        val radii = OneUiShape.radiiPx(widthDp, heightDp, radiusDp, normalizedShape, perDp)
 
         val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
-        val shape = Path().apply {
-            addRoundRect(RectF(0f, 0f, w, h), radius, radius, Path.Direction.CW)
-        }
-        canvas.clipPath(shape)
+        val shapePath = OneUiShape.path(w, h, radii)
+        canvas.clipPath(shapePath)
 
         // 1. ミルク: a faint white body veil. This is the frosted density that a
         //    plain alpha fill cannot give without a backdrop blur.
@@ -155,11 +212,15 @@ object WidgetBackground {
                 )
             }
             val inset = stroke / 2f
-            val inner = (radius - inset).coerceAtLeast(0f)
-            canvas.drawRoundRect(
-                RectF(inset, inset, w - inset, h - inset),
-                inner, inner, rimPaint
-            )
+            // v3.2-bate6: フチ線も角ごとの半径で描く（しずく・リーフの形が崩れない）。
+            val innerRadii = radii.map { (it - inset).coerceAtLeast(0f) }.toFloatArray()
+            val innerPath = Path().apply {
+                addRoundRect(
+                    RectF(inset, inset, w - inset, h - inset),
+                    innerRadii, Path.Direction.CW
+                )
+            }
+            canvas.drawPath(innerPath, rimPaint)
         }
 
         cachePut(key, output)
@@ -201,6 +262,12 @@ object WidgetBackground {
     private const val CONTRAST = 1.06f
 
     /**
+     * v3.2: 彩度の上限。スライダー 300% は約 6.7 倍になるので、
+     * ColorMatrix に渡すときの頭打ちを 4 → 7.2 へ広げた（薄く見えないように）。
+     */
+    internal const val SATURATION_MAX = 7.2f
+
+    /**
      * ジャケ写ぼかし (v2.0): the now-playing cover as the widget's background.
      *
      * RemoteViews cannot blur anything at runtime, so the whole look is baked
@@ -239,10 +306,13 @@ object WidgetBackground {
          * / [M3_BLUR_RADIUS]）を渡す。One UI は従来どおりの既定値。
          */
         sourcePx: Int = BLUR_SOURCE_PX,
-        radius: Int = BLUR_RADIUS
+        radius: Int = BLUR_RADIUS,
+        /** v3.2-bate6: One UI のシェイプ（角ごとの半径）。 */
+        shape: String = OneUiShape.STANDARD
     ): Bitmap {
-        val sat = saturation.coerceIn(0f, 4f)
-        val key = "a|${fingerprint(art)}|$widthDp|$heightDp|$radiusDp|$scrim|$fadeBottom|$sat|$sourcePx|$radius"
+        val sat = saturation.coerceIn(0f, SATURATION_MAX)
+        val normalizedShape = OneUiShape.normalize(shape)
+        val key = "a|${fingerprint(art)}|$widthDp|$heightDp|$radiusDp|$scrim|$fadeBottom|$sat|$sourcePx|$radius|$normalizedShape"
         cacheGet(key)?.let { return it }
 
         val width = BLUR_WIDTH_PX
@@ -250,6 +320,9 @@ object WidgetBackground {
         val w = width.toFloat()
         val h = height.toFloat()
         val radiusPx = (radiusDp?.let { it * (width / widthDp) } ?: (h / 2f)).coerceAtMost(h / 2f)
+        val radii = OneUiShape.radiiPx(
+            widthDp, heightDp, radiusDp, normalizedShape, width / widthDp
+        )
 
         // 1-2. 小さく縮めて2回ぼかした「芯」はジャケ写ごとに1回だけ作る
         //      （v2.0-beta3。サイズごとに作り直していたのをやめた）。
@@ -259,9 +332,7 @@ object WidgetBackground {
         //    axes (no stretching), then centre it and clip to the rounded outline.
         val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
-        val shape = Path().apply {
-            addRoundRect(RectF(0f, 0f, w, h), radiusPx, radiusPx, Path.Direction.CW)
-        }
+        val shape = OneUiShape.path(w, h, radii)
         canvas.clipPath(shape)
 
         val scale = maxOf(w, h) / sourcePx.toFloat()
@@ -283,7 +354,8 @@ object WidgetBackground {
         canvas.drawColor(scrim)
         try {
             val bright = averageLuminance(blurred)
-            val veil = ((bright - 0.52f) * 190f).toInt().coerceIn(0, 84)
+            // v3.2: 彩度を上げた写真の鮮やかさを殺さないよう、白いベールは弱めに。
+            val veil = ((bright - 0.58f) * 150f).toInt().coerceIn(0, 56)
             if (veil > 0) canvas.drawColor(veil shl 24)
         } catch (ignored: Throwable) {
             // 平均が取れなくても見た目は成り立つ。
@@ -291,7 +363,7 @@ object WidgetBackground {
         val shade = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, h * 0.45f, 0f, h,
-                0x00000000, 0x1A000000,
+                0x00000000, 0x12000000,
                 Shader.TileMode.CLAMP
             )
         }
@@ -313,16 +385,159 @@ object WidgetBackground {
         return output
     }
 
-    // --------------------------------------------- v2.0-beta3 先読み --
+    // --------------------------------------- v3.2-bate11 One UI 2×2 純正 --
 
+    /**
+     * v3.2-bate11: One UI 2×2 の「全面ジャケ写 ＋ 下グラデーション」を1枚にする。
+     *
+     * 本人確定の案画像（downloads/ideas/mw_oneui_2x2_stock.png）に合わせて、
+     *  - ジャケ写をセルいっぱいに CENTER_CROP（角丸・シェイプでクリップ）
+     *  - 下 3分の1 はジャケ写をぼかしたものを、上へ向かって透明に溶かして重ねる
+     *  - その上に色ティントのグラデーション（黒 or 白）を重ねて、白文字・
+     *    白丸ボタンがどんなジャケ写でも読めるようにする
+     *  - ガラスのフチ線を選んでいるときは、同じ角丸で内側にツヤのフチを描く
+     *
+     * 角の外側は透明なので、ウィジェットの形（widget_bg_image）がそのまま見える。
+     *
+     * @param tint 下の幕の色（0xRRGGBB。不透明度は [tintAlpha] で別に指定）
+     * @param tintAlpha 一番下での幕の不透明度（0..255）
+     * @param fadeStart 幕が溶け始める位置（高さの割合、0..1）
+     */
+    fun stockHero(
+        widthDp: Float,
+        heightDp: Float,
+        radiusDp: Float?,
+        shape: String,
+        art: Bitmap,
+        saturation: Float = DEFAULT_SATURATION,
+        tint: Int = 0x000000,
+        tintAlpha: Int = 0xE6,
+        fadeStart: Float = 0.20f,
+        rim: Boolean = false,
+        sourcePx: Int = BLUR_SOURCE_PX,
+        radius: Int = BLUR_RADIUS
+    ): Bitmap {
+        val sat = saturation.coerceIn(0f, SATURATION_MAX)
+        val normalizedShape = OneUiShape.normalize(shape)
+        val key = "h|${fingerprint(art)}|$widthDp|$heightDp|$radiusDp|$normalizedShape|$sat|" +
+            "$tint|$tintAlpha|$fadeStart|$rim|$sourcePx|$radius"
+        cacheGet(key)?.let { return it }
+
+        // セルの実寸近くで描く（2×2 は 170×165dp。3倍密度でも 510×495px）。
+        val width = (widthDp * 3f).toInt().coerceIn(240, 1080)
+        val perDp = width / widthDp.coerceAtLeast(1f)
+        val height = (heightDp * perDp).toInt().coerceAtLeast(120)
+        val w = width.toFloat()
+        val h = height.toFloat()
+
+        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val radii = OneUiShape.radiiPx(widthDp, heightDp, radiusDp, normalizedShape, perDp)
+        val shapePath = OneUiShape.path(w, h, radii)
+        canvas.clipPath(shapePath)
+
+        // 1. ジャケ写（くっきり・CENTER_CROP）。
+        drawCover(canvas, art, w, h, smooth = false)
+
+        // 2. 下側だけ、ぼかしたジャケ写をグラデーションで溶かして重ねる。
+        val y0 = h * fadeStart.coerceIn(0f, 0.9f)
+        val blurred = blurBase(art, sat, sourcePx, radius)
+        val layer = canvas.saveLayer(0f, 0f, w, h, null)
+        drawCover(canvas, blurred, w, h, smooth = true, clipTop = y0)
+        val mask = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, y0, 0f, h,
+                0x00FFFFFF, 0xFFFFFFFF.toInt(),
+                Shader.TileMode.CLAMP
+            )
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        }
+        canvas.drawRect(0f, y0, w, h, mask)
+        canvas.restoreToCount(layer)
+
+        // 3. 色ティント（上は透明、下ほど濃い）。中間にも1段置いて、
+        //    文字が乗るあたりからゆっくり暗くする（上端で急に始まって見えない）。
+        val base = tint and 0x00FFFFFF
+        val peak = base or (tintAlpha.coerceIn(0, 255) shl 24)
+        // v3.2-bate12: 中間の幕を濃く（0.62 → 0.70）して、文字が乗るあたりから
+        // しっかり暗くする。本人の「グラデもう少し強くても良い」に対応。
+        val mid = base or ((tintAlpha.coerceIn(0, 255) * 0.70f).toInt() shl 24)
+        val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, y0, 0f, h,
+                intArrayOf(base, mid, peak),
+                floatArrayOf(0f, 0.58f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, y0, w, h, tintPaint)
+
+        // 4. ガラスのフチ線（設定で ON のときだけ）。
+        if (rim) {
+            val stroke = (perDp * 1f).coerceAtLeast(1.8f)
+            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = stroke
+                shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    0x59FFFFFF, 0x1AFFFFFF,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            val inset = stroke / 2f
+            val innerRadii = radii.map { (it - inset).coerceAtLeast(0f) }.toFloatArray()
+            canvas.drawPath(
+                Path().apply {
+                    addRoundRect(
+                        RectF(inset, inset, w - inset, h - inset),
+                        innerRadii, Path.Direction.CW
+                    )
+                },
+                rimPaint
+            )
+        }
+
+        cachePut(key, output)
+        return output
+    }
+
+    /** ジャケ写を CENTER_CROP で描く（ぼかしにも使う。[clipTop] より上は描かない）。 */
+    private fun drawCover(
+        canvas: Canvas,
+        art: Bitmap,
+        w: Float,
+        h: Float,
+        smooth: Boolean,
+        clipTop: Float = 0f
+    ) {
+        val sourceW = art.width.coerceAtLeast(1)
+        val sourceH = art.height.coerceAtLeast(1)
+        val scale = maxOf(w / sourceW, h / sourceH)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        paint.shader = BitmapShader(art, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+            setLocalMatrix(
+                Matrix().apply {
+                    setScale(scale, scale)
+                    postTranslate(
+                        (w - sourceW * scale) / 2f,
+                        (h - sourceH * scale) / 2f
+                    )
+                }
+            )
+        }
+        if (smooth) paint.isFilterBitmap = true
+        canvas.drawRect(0f, clipTop, w, h, paint)
+    }
+
+    // --------------------------------------------- v2.0-beta3 先読み --
     /** One UI ウィジェットの面の実寸（WidgetUpdater.surfaceSize と同じ値）。 */
     private val PREWARM_SIZES = listOf(
         Triple(162f, 68f, null as Float?),
         Triple(247f, 68f, null as Float?),
         Triple(332f, 68f, null as Float?),
-        Triple(162f, 165f, 36f),
-        Triple(247f, 165f, 36f),
-        Triple(332f, 165f, 36f)
+        Triple(162f, 165f, WidgetUpdater.TWO_ROW_RADIUS_DP),
+        Triple(247f, 165f, WidgetUpdater.TWO_ROW_RADIUS_DP),
+        Triple(332f, 165f, WidgetUpdater.TWO_ROW_RADIUS_DP)
     )
 
     /** 先読み専用の1本のスレッド（アプリを閉じても残らないデーモン）。 */
@@ -340,19 +555,27 @@ object WidgetBackground {
      * 作っておく。本番の描画はキャッシュに当たるだけなので、曲送りの瞬間にも
      * 背景が追いついてくる。失敗しても本番側で同じものを作れるので、無害。
      */
-    fun prewarmAlbumBlur(art: Bitmap?, saturation: Float = DEFAULT_SATURATION) {
+    fun prewarmAlbumBlur(
+        art: Bitmap?,
+        saturation: Float = DEFAULT_SATURATION,
+        sourcePx: Int = BLUR_SOURCE_PX,
+        radius: Int = BLUR_RADIUS
+    ) {
         if (art == null) return
-        val sat = saturation.coerceIn(0f, 4f)
-        val key = fingerprint(art) + "|" + sat
+        val sat = saturation.coerceIn(0f, SATURATION_MAX)
+        val key = fingerprint(art) + "|" + sat + "|" + sourcePx + "|" + radius
         synchronized(prewarmLock) {
             if (key == prewarmKey) return
             prewarmKey = key
         }
         prewarmExecutor.execute {
             try {
-                for ((width, height, radius) in PREWARM_SIZES) {
-                    albumBlur(width, height, radius, art, saturation = sat)
-                    albumBlur(width, height, radius, art, fadeBottom = true, saturation = sat)
+                for ((width, height, r) in PREWARM_SIZES) {
+                    albumBlur(width, height, r, art, saturation = sat, sourcePx = sourcePx, radius = radius)
+                    albumBlur(
+                        width, height, r, art, fadeBottom = true,
+                        saturation = sat, sourcePx = sourcePx, radius = radius
+                    )
                 }
             } catch (ignored: Throwable) {
                 // 先読みが進まなくても、本番で同じものを作れる。
@@ -429,7 +652,7 @@ object WidgetBackground {
         val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-        val matrix = ColorMatrix().apply { setSaturation(saturation.coerceIn(0f, 4f)) }
+        val matrix = ColorMatrix().apply { setSaturation(saturation.coerceIn(0f, SATURATION_MAX)) }
         val shift = (1f - CONTRAST) * 127.5f
         matrix.postConcat(
             ColorMatrix(

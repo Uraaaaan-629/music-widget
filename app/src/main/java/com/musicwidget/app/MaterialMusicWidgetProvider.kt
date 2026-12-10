@@ -25,6 +25,9 @@ class MaterialMusicWidgetProvider : AppWidgetProvider() {
         // 出せるように、先にディスクから戻しておく。
         NowPlaying.refresh(context)
         NowPlaying.restoreLast(context)
+        // v3.2-bate14: プロセスが休止・再起動したあとは、メモリ上の歌詞が消えている。
+        // 歌詞 ON なら、ここで取り直す（以前は曲が変わるまで出なかった）。
+        LyricsRepository.ensure(context)
         for (id in appWidgetIds) {
             WidgetUpdater.update(context, appWidgetManager, id, WidgetUpdater.Style.M3)
         }
@@ -49,6 +52,7 @@ class MaterialMusicWidgetProvider : AppWidgetProvider() {
     override fun onEnabled(context: Context) {
         NowPlaying.refresh(context)
         NowPlaying.restoreLast(context)
+        LyricsRepository.ensure(context)
         WidgetUpdater.updateAll(context)
         MusicNotificationListener.requestProgressSync(context)
     }

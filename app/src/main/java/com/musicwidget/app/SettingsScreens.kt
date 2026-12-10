@@ -45,6 +45,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,7 +59,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -115,6 +119,39 @@ fun SettingsSheet(state: AppState) {
             // シートが上がってきたあと、カードが上からすこしずつ遅れて出てくる。
             var shown by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) { shown = true }
+            // v3.2-bate9 と同じく、問い合わせは確認ダイアログを挟んでから開く。
+            var confirmInquiry by remember { mutableStateOf(false) }
+
+            // v3.2: 新しいバージョンが配信されているときだけ、最上位に
+            // 「更新があります」を出す。最新・未確認・失敗のときは何も出さない
+            // （元の先頭項目がそのまま先頭になる）。
+            var showUpdateDialog by remember { mutableStateOf(false) }
+            val availableUpdate = state.update
+            val updateExtra = if (availableUpdate != null) 1 else 0
+            if (availableUpdate != null) {
+                SheetItem(
+                    iconRes = R.drawable.ic_update_download,
+                    title = stringRes(R.string.update_available_item),
+                    subtitle = stringRes(
+                        R.string.update_available_item_subtitle,
+                        availableUpdate.versionName
+                    ),
+                    badge = SheetBadge.Update,
+                    shown = shown,
+                    index = 0
+                ) { showUpdateDialog = true }
+            }
+
+            // v3.2-bate10: 設定タブと同じ「対応アプリ → アプリテーマ →
+            // バグ報告・お問い合わせ → その他」の4項目に揃えた。
+            SheetItem(
+                iconRes = R.drawable.ic_apps,
+                title = stringRes(R.string.players_label),
+                subtitle = stringRes(R.string.sheet_players_subtitle) + " ・ ${look.players.size}/${NowPlaying.SUPPORTED_PACKAGES.size}",
+                badge = SheetBadge.Players,
+                shown = shown,
+                index = updateExtra
+            ) { go(Route.PLAYERS) }
 
             SheetItem(
                 iconRes = R.drawable.ic_palette,
@@ -122,63 +159,70 @@ fun SettingsSheet(state: AppState) {
                 subtitle = stringRes(R.string.sheet_theme_subtitle),
                 badge = SheetBadge.Theme,
                 shown = shown,
-                index = 0
+                index = 1 + updateExtra
             ) { go(Route.THEME) }
 
+            // v3.2-bate13: at Music の集計 ON / OFF を設定直下に追加。
             SheetItem(
-                iconRes = R.drawable.ic_bell,
-                title = stringRes(R.string.section_prepare),
-                subtitle = stringRes(R.string.sheet_prepare_subtitle) + " ・ " + stringRes(
-                    if (state.granted) R.string.status_short_granted else R.string.status_short_denied
+                iconRes = R.drawable.ic_music_note,
+                title = stringRes(R.string.at_music_label),
+                subtitle = state.activity.getString(
+                    R.string.at_music_collect_summary,
+                    state.atMusicStateLabel()
                 ),
-                badge = SheetBadge.Prepare,
+                badge = SheetBadge.Theme,
                 shown = shown,
-                index = 1
-            ) { go(Route.PREPARE) }
+                index = 2 + updateExtra
+            ) { go(Route.AT_MUSIC) }
 
-            SheetItem(
-                iconRes = R.drawable.ic_apps,
-                title = stringRes(R.string.players_label),
-                subtitle = stringRes(R.string.sheet_players_subtitle) + " ・ ${look.players.size}/${NowPlaying.SUPPORTED_PACKAGES.size}",
-                badge = SheetBadge.Players,
-                shown = shown,
-                index = 2
-            ) { go(Route.PLAYERS) }
-
-            SheetItem(
-                iconRes = R.drawable.ic_book,
-                title = stringRes(R.string.steps_title),
-                subtitle = stringRes(R.string.sheet_usage_subtitle),
-                badge = SheetBadge.Usage,
-                shown = shown,
-                index = 3
-            ) { go(Route.USAGE) }
-
-            SheetItem(
-                iconRes = R.drawable.ic_more,
-                title = stringRes(R.string.misc_title),
-                subtitle = stringRes(R.string.sheet_misc_subtitle),
-                badge = SheetBadge.Misc,
-                shown = shown,
-                index = 4
-            ) { go(Route.MISC) }
-
-            // v3.1.4: 設定の一番下に「バグ報告・お問い合わせ」。
-            // Google フォームをブラウザで開き、バージョンと端末名を自動で入れる。
-            Text(
-                stringRes(R.string.support_label),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 8.dp, top = 14.dp, bottom = 2.dp)
-            )
             SheetItem(
                 iconRes = R.drawable.ic_mail,
                 title = stringRes(R.string.inquiry_title),
                 subtitle = stringRes(R.string.inquiry_subtitle),
                 badge = SheetBadge.Inquiry,
                 shown = shown,
-                index = 5
-            ) { state.openInquiry() }
+                index = 3 + updateExtra
+            ) { confirmInquiry = true }
+
+            SheetItem(
+                iconRes = R.drawable.ic_more,
+                title = stringRes(R.string.misc_title),
+                subtitle = null,
+                badge = SheetBadge.Misc,
+                shown = shown,
+                index = 4 + updateExtra
+            ) { go(Route.MISC) }
+
+            // v3.2: 「更新があります」を押したら、既存の更新ダイアログ
+            // （太字対応済みの要約・GitHub を開く）を出す。
+            if (showUpdateDialog && availableUpdate != null) {
+                UpdateAvailableDialog(
+                    update = availableUpdate,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    onDismiss = { showUpdateDialog = false }
+                )
+            }
+
+            if (confirmInquiry) {
+                AlertDialog(
+                    onDismissRequest = { confirmInquiry = false },
+                    title = { Text(stringRes(R.string.inquiry_title)) },
+                    text = { Text(stringRes(R.string.inquiry_confirm_message)) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirmInquiry = false
+                            state.openInquiry()
+                        }) {
+                            Text(stringRes(R.string.inquiry_confirm_open))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmInquiry = false }) {
+                            Text(stringRes(R.string.reset_cancel))
+                        }
+                    }
+                )
+            }
 
             Spacer(Modifier.height(16.dp))
             Text(
@@ -205,10 +249,11 @@ enum class SheetBadge(val bg: Long, val ink: Long) {
     Players(0xFFDCD8FF, 0xFF2A2670), // インディゴ寄りのラベンダー — 対応アプリ
     Usage(0xFFE7DBFF, 0xFF362068), // 淡いラベンダー — 使い方
     Misc(0xFFE3E0EC, 0xFF2C2937), // 淡いグレー — その他（v3.1.1）
-    Inquiry(0xFFD6EAF7, 0xFF0E3550), // 淡い水色 — バグ報告・お問い合わせ（v3.1.4）
     Reset(0xFFFDDBD7, 0xFF5B1411), // 淡いコーラル（赤系） — リセット
     Privacy(0xFFD9EDE6, 0xFF10453A), // 淡いミント — プライバシーポリシー（v3.1.1）
-    Updates(0xFFE8E4D3, 0xFF413B1D) // 淡いサンド — 更新履歴（v3.1.1）
+    Updates(0xFFE8E4D3, 0xFF413B1D), // 淡いサンド — 更新履歴（v3.1.1）
+    Inquiry(0xFFD6EAF7, 0xFF0E3550), // 淡い水色 — バグ報告・お問い合わせ（v3.1.4 移植）
+    Update(0xFFFFE2C2, 0xFF6B3400) // v3.2: 淡いアンバー — 更新があります
 }
 
 /**
@@ -219,7 +264,7 @@ enum class SheetBadge(val bg: Long, val ink: Long) {
  * 真ん中に大きめのタイトルと1行の薄いサブタイトル、右に「＞」。
  */
 @Composable
-private fun SheetItem(
+internal fun SheetItem(
     iconRes: Int,
     title: String,
     subtitle: String? = null,
@@ -323,6 +368,7 @@ private fun SheetItem(
 fun SettingsScreen(state: AppState, route: Route) {
     val title = when (route) {
         Route.THEME -> stringRes(R.string.app_theme_label)
+        Route.AT_MUSIC -> stringRes(R.string.at_music_label)
         Route.PREPARE -> stringRes(R.string.section_prepare)
         Route.PLAYERS -> stringRes(R.string.players_label)
         Route.USAGE -> stringRes(R.string.steps_title)
@@ -341,6 +387,7 @@ fun SettingsScreen(state: AppState, route: Route) {
         DetailHeader(title = title, onBack = { state.back() })
         when (route) {
             Route.THEME -> ThemeDetail(state)
+            Route.AT_MUSIC -> AtMusicDetail(state)
             Route.PREPARE -> PrepareDetail(state)
             Route.PLAYERS -> PlayersDetail(state)
             Route.USAGE -> UsageDetail()
@@ -514,6 +561,38 @@ private fun ThemeSwatch(kind: String) {
 
 // ------------------------------------------------------------------ 準備 --
 
+// ------------------------------------------------------------- at Music --//
+
+/**
+ * v3.2-bate13: 設定 > at Music。集計の ON / OFF をここで切り替える。
+ *
+ * OFF のあいだは通知リスナーが [MusicNowRepository.observe] を呼ばず、集計を
+ * 止める。これまでに保存した集計は消さない（本人の指定）。
+ */
+@Composable
+private fun AtMusicDetail(state: AppState) {
+    val enabled = remember(state.revision) { state.atMusicEnabled() }
+    Text(
+        stringRes(R.string.at_music_screen_hint),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 10.dp)
+    )
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+            SwitchRow(
+                label = stringRes(R.string.at_music_collect_label),
+                checked = enabled,
+                onCheckedChange = { state.setAtMusicEnabled(it) },
+                hint = stringRes(R.string.at_music_collect_hint)
+            )
+        }
+    }
+}
+
 @Composable
 private fun PrepareDetail(state: AppState) {
     Surface(
@@ -558,43 +637,50 @@ private fun PrepareDetail(state: AppState) {
 // -------------------------------------------------------------- 対応アプリ --
 
 /**
- * v3.1.1: 対応アプリの並び順（表示名とパッケージ）。
+ * v3.1.1: 対応アプリの並び（表示名・パッケージ・読み）。
  * 機能追加が同じ並びになるよう、画面側はこのリストだけを見る。
  *
- * v3.1.3: [sortKey] を追加した。先頭の数字で「アルファベット名（0）」と
- * 「五十音順の名前（1）」を分け、後ろは並べ替え用の文字列。
- * （五十音は読みをひらがなで持つ。ボカコレ → 「ほかこれ」）
+ * v3.2-bate4: 設定画面では「オンにしているアプリが上 → 残り。各グループ内は
+ * アルファベット → 五十音順」に並べる（公開用 v3.1.3 と同じ）。並べ替えに
+ * 表示名（ロケールで変わる）を使わず、読みを固定で持つ。
  */
-internal class PlayerRowSpec(val labelRes: Int, val pkg: String, val sortKey: String)
+internal data class PlayerEntry(
+    val labelRes: Int,
+    val packageName: String,
+    /** 並べ替え用の読み（英字は小文字の名前、日本語はひらがなの読み）。 */
+    val reading: String
+)
 
-private val PLAYER_ROWS = listOf(
-    PlayerRowSpec(R.string.player_apple, NowPlaying.APPLE_MUSIC_PACKAGE, "0apple music"),
-    PlayerRowSpec(R.string.player_spotify, NowPlaying.SPOTIFY_PACKAGE, "0spotify"),
-    PlayerRowSpec(R.string.player_youtubemusic, NowPlaying.YOUTUBE_MUSIC_PACKAGE, "0youtube music"),
-    PlayerRowSpec(R.string.player_amazon, NowPlaying.AMAZON_MUSIC_PACKAGE, "0amazon music"),
-    PlayerRowSpec(R.string.player_line, NowPlaying.LINE_MUSIC_PACKAGE, "0line music"),
-    PlayerRowSpec(R.string.player_awa, NowPlaying.AWA_PACKAGE, "0awa"),
-    PlayerRowSpec(R.string.player_soundcloud, NowPlaying.SOUNDCLOUD_PACKAGE, "0soundcloud"),
-    PlayerRowSpec(R.string.player_nintendo, NowPlaying.NINTENDO_MUSIC_PACKAGE, "0nintendo music"),
-    PlayerRowSpec(R.string.player_bokacolle, NowPlaying.BOKACOLLE_PACKAGE, "1ほかこれ")
+internal val PLAYER_ROWS = listOf(
+    PlayerEntry(R.string.player_apple, NowPlaying.APPLE_MUSIC_PACKAGE, "apple music"),
+    PlayerEntry(R.string.player_spotify, NowPlaying.SPOTIFY_PACKAGE, "spotify"),
+    PlayerEntry(R.string.player_youtubemusic, NowPlaying.YOUTUBE_MUSIC_PACKAGE, "youtube music"),
+    PlayerEntry(R.string.player_amazon, NowPlaying.AMAZON_MUSIC_PACKAGE, "amazon music"),
+    PlayerEntry(R.string.player_line, NowPlaying.LINE_MUSIC_PACKAGE, "line music"),
+    PlayerEntry(R.string.player_awa, NowPlaying.AWA_PACKAGE, "awa"),
+    PlayerEntry(R.string.player_soundcloud, NowPlaying.SOUNDCLOUD_PACKAGE, "soundcloud"),
+    PlayerEntry(R.string.player_nintendo, NowPlaying.NINTENDO_MUSIC_PACKAGE, "nintendo music"),
+    // 五十音順は「ほかこれ」（ボカコレ）。英字の名前より後ろに並ぶ。
+    PlayerEntry(R.string.player_bokacolle, NowPlaying.BOKACOLLE_PACKAGE, "ほかこれ")
 )
 
 /**
- * v3.1.3: 設定画面の「対応アプリ」の並び。
+ * v3.2-bate9: 対応アプリの表示順は **つねに固定**（「アルファベット → 五十音順」）。
  *
- * **オンにしているアプリを一番上**に集め、残りを下に置く。それぞれの
- * 中は「アルファベット → 五十音順」。オン／オフを切り替えると、その場で
- * 并びが入れ替わる（本人の「追加した順でバラバラ」の解消）。
+ * 以前はオンにしたアプリを先頭のグループへ移していたが、トグルを押した瞬間に
+ * 行が上へワープして「いま何を触ったのか」が分からなくなるため、本人の指定で
+ * 並び替えを廃止した。オン/オフはスイッチの見た目だけで示す。
  */
-internal fun orderedPlayerPackages(
-    enabled: Collection<String>,
-    rows: List<PlayerRowSpec> = PLAYER_ROWS
-): List<String> = rows
-    .sortedWith(
-        compareBy<PlayerRowSpec> { if (enabled.contains(it.pkg)) 0 else 1 }
-            .thenBy { it.sortKey }
+internal fun orderedPlayerEntries(): List<PlayerEntry> {
+    fun isLatin(entry: PlayerEntry): Boolean =
+        entry.reading.firstOrNull()?.let { it.code < 0x0080 } ?: true
+    return PLAYER_ROWS.sortedWith(
+        compareBy(
+            { if (isLatin(it)) 0 else 1 },
+            { it.reading.lowercase() }
+        )
     )
-    .map { it.pkg }
+}
 
 @Composable
 private fun PlayersDetail(state: AppState) {
@@ -611,15 +697,14 @@ private fun PlayersDetail(state: AppState) {
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-            // v3.1.3: オンが上・オフが下（それぞれアルファベット → 五十音順）。
-            val ordered = remember(look.players) { orderedPlayerPackages(look.players) }
-            for (pkg in ordered) {
-                val labelRes = PLAYER_ROWS.firstOrNull { it.pkg == pkg }?.labelRes ?: continue
-                PlayerRow(
-                    label = stringRes(labelRes),
-                    checked = look.players.contains(pkg),
-                    onCheckedChange = { state.togglePlayer(pkg, it) }
-                )
+            for (entry in orderedPlayerEntries()) {
+                key(entry.packageName) {
+                    PlayerRow(
+                        label = stringRes(entry.labelRes),
+                        checked = look.players.contains(entry.packageName),
+                        onCheckedChange = { state.togglePlayer(entry.packageName, it) }
+                    )
+                }
             }
         }
     }
@@ -634,12 +719,25 @@ private fun PlayerRow(label: String, checked: Boolean, onCheckedChange: (Boolean
 
 @Composable
 private fun UsageDetail() {
+    // v3.2-bate13: 本人指定の文面へ全面刷新。■の見出しだけを少し強める
+    // （本文・改行・番号はそのまま）。
+    val body = stringRes(R.string.steps_body)
+    val styled = buildAnnotatedString {
+        body.split("\n").forEachIndexed { index, line ->
+            if (index > 0) append("\n")
+            if (line.startsWith("■")) {
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(line) }
+            } else {
+                append(line)
+            }
+        }
+    }
     Surface(
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Text(
-            stringRes(R.string.steps_body),
+            styled,
             modifier = Modifier.fillMaxWidth().padding(20.dp),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
@@ -651,33 +749,63 @@ private fun UsageDetail() {
 // ------------------------------------------------------------------ その他 --
 
 /**
- * v3.1.1: 親項目「その他」。リセット・プライバシーポリシー・更新履歴を子項目として
- * ここにまとめた（本人の「新たに親項目を作ってリセットと共に子項目にして」）。
- * カードは設定シートと同じ [SheetItem] を使い、押したときの動き（スケール・矢印の
- * 回転・沈み）もそのまま揃えている。
+ * v3.2-bate10: 設定の親項目「その他」。
+ *
+ * 設定タブ直下にあった「準備」「使い方」「リセット」を、すべてこの中へ移した
+ * （本人の「設定直下は4項目にスッキリ、細かいものはその他へ」）。並びは
+ * 準備 → 使い方 → リセット → プライバシーポリシー → 更新履歴。
+ *
+ * リセットは「Music Now をリセット」「クラッシュ診断情報を削除」「完全初期化」を
+ * この1画面で、確認ダイアログ付きで扱う（[ResetDetail]）。
  */
 @Composable
 private fun MiscDetail(state: AppState) {
-    SheetItem(
-        iconRes = R.drawable.ic_history,
-        title = stringRes(R.string.updates_title),
-        subtitle = stringRes(R.string.updates_subtitle),
-        badge = SheetBadge.Updates
-    ) { state.open(Route.UPDATES) }
+    // v3.2-bate13: 通知へのアクセスが許可済みなら「準備」は出さない
+    // （本人の「許可済みの場合は出ないように」）。未許可のときだけ先頭に出す。
+    var index = 0
+    if (!state.granted) {
+        SheetItem(
+            iconRes = R.drawable.ic_bell,
+            title = stringRes(R.string.section_prepare),
+            subtitle = stringRes(R.string.sheet_prepare_subtitle) + " ・ " + stringRes(
+                R.string.status_short_denied
+            ),
+            badge = SheetBadge.Prepare,
+            index = index++
+        ) { state.open(Route.PREPARE) }
+    }
 
     SheetItem(
-        iconRes = R.drawable.ic_shield,
-        title = stringRes(R.string.privacy_title),
-        subtitle = stringRes(R.string.privacy_subtitle),
-        badge = SheetBadge.Privacy
-    ) { state.open(Route.PRIVACY) }
+        iconRes = R.drawable.ic_book,
+        title = stringRes(R.string.steps_title),
+        subtitle = stringRes(R.string.sheet_usage_subtitle),
+        badge = SheetBadge.Usage,
+        index = index++
+    ) { state.open(Route.USAGE) }
 
     SheetItem(
         iconRes = R.drawable.ic_restart,
         title = stringRes(R.string.reset_title),
         subtitle = stringRes(R.string.reset_subtitle),
-        badge = SheetBadge.Reset
+        badge = SheetBadge.Reset,
+        index = index++
     ) { state.open(Route.RESET) }
+
+    SheetItem(
+        iconRes = R.drawable.ic_shield,
+        title = stringRes(R.string.privacy_title),
+        subtitle = stringRes(R.string.privacy_subtitle),
+        badge = SheetBadge.Privacy,
+        index = index++
+    ) { state.open(Route.PRIVACY) }
+
+    SheetItem(
+        iconRes = R.drawable.ic_history,
+        title = stringRes(R.string.updates_title),
+        subtitle = stringRes(R.string.updates_subtitle),
+        badge = SheetBadge.Updates,
+        index = index++
+    ) { state.open(Route.UPDATES) }
 }
 
 // -------------------------------------------------- プライバシーポリシー --
@@ -730,7 +858,8 @@ private fun UpdatesDetail() {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                stringRes(R.string.update_314_changes),
+                // v3.2: **太字** を安全に太字表示にする。
+                BoldText.annotated(stringRes(R.string.update_32_changes)),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
@@ -741,42 +870,202 @@ private fun UpdatesDetail() {
 
 // ---------------------------------------------------------------- リセット --
 
+/**
+ * v3.2-bate9: 「設定 > リセット」。
+ *
+ *  - Music Now をリセット : 集計データ（再生時間・回数・ランキング）だけを消す
+ *  - クラッシュ診断情報を削除 : 落ちたときのエラー文（端末内の1ファイル）を消す
+ *                          （v3.2-bate15: エラー画面のボタンから、ここへ移した）
+ *  - 完全初期化          : アプリ設定・テーマ・Music Now・歌詞キャッシュ・
+ *                          最後に聴いた曲まですべて初期状態へ戻し、画面と
+ *                          ウィジェットを組み直す
+ *
+ * どれも取り返せないので、必ず確認ダイアログを挟む。
+ */
 @Composable
 private fun ResetDetail(state: AppState) {
-    var confirming by remember { mutableStateOf(false) }
+    var confirmMusicNow by remember { mutableStateOf(false) }
+    var confirmCrash by remember { mutableStateOf(false) }
+    var confirmFull by remember { mutableStateOf(false) }
+
     Text(
         stringRes(R.string.reset_hint),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 16.dp)
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 14.dp)
     )
-    Button(
-        onClick = { confirming = true },
-        shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-            contentColor = MaterialTheme.colorScheme.onErrorContainer
-        )
+
+    // ---- 1) Music Now をリセット（集計だけ） ----
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Text(stringRes(R.string.reset_do))
+        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            Text(
+                stringRes(R.string.reset_music_now_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                stringRes(R.string.reset_music_now_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(14.dp))
+            FilledTonalButton(
+                onClick = { confirmMusicNow = true },
+                shape = CircleShape
+            ) {
+                Text(stringRes(R.string.reset_music_now_do))
+            }
+        }
     }
 
-    if (confirming) {
+    Spacer(Modifier.height(12.dp))
+
+    // ---- 2) エラーログを削除（v3.2-bate15: エラー画面から移動） ----
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            Text(
+                stringRes(R.string.reset_crash_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                stringRes(R.string.reset_crash_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            // 保存されているログが無いときは押せない（押しても何も起きない）。
+            if (!state.crashLogPresent) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    stringRes(R.string.reset_crash_empty),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            FilledTonalButton(
+                onClick = { confirmCrash = true },
+                shape = CircleShape,
+                enabled = state.crashLogPresent
+            ) {
+                Text(stringRes(R.string.reset_crash_do))
+            }
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+
+    // ---- 3) 完全初期化 ----
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            Text(
+                stringRes(R.string.reset_full_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                stringRes(R.string.reset_full_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = { confirmFull = true },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                )
+            ) {
+                Text(stringRes(R.string.reset_full_do))
+            }
+        }
+    }
+
+    if (confirmMusicNow) {
         AlertDialog(
-            onDismissRequest = { confirming = false },
-            title = { Text(stringRes(R.string.reset_title)) },
-            text = { Text(stringRes(R.string.reset_message)) },
+            onDismissRequest = { confirmMusicNow = false },
+            title = { Text(stringRes(R.string.reset_music_now_title)) },
+            text = { Text(stringRes(R.string.reset_music_now_message)) },
             confirmButton = {
                 TextButton(onClick = {
-                    confirming = false
-                    state.reset()
-                    state.back()
+                    confirmMusicNow = false
+                    state.resetMusicNow()
                 }) {
-                    Text(stringRes(R.string.reset_do), color = MaterialTheme.colorScheme.error)
+                    Text(
+                        stringRes(R.string.music_now_reset_do),
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirming = false }) {
+                TextButton(onClick = { confirmMusicNow = false }) {
+                    Text(stringRes(R.string.reset_cancel))
+                }
+            }
+        )
+    }
+
+    if (confirmCrash) {
+        AlertDialog(
+            onDismissRequest = { confirmCrash = false },
+            title = { Text(stringRes(R.string.reset_crash_title)) },
+            text = { Text(stringRes(R.string.reset_crash_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCrash = false
+                    state.deleteCrashDiagnostics()
+                }) {
+                    Text(
+                        stringRes(R.string.reset_crash_confirm),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCrash = false }) {
+                    Text(stringRes(R.string.reset_crash_cancel))
+                }
+            }
+        )
+    }
+
+    if (confirmFull) {
+        AlertDialog(
+            onDismissRequest = { confirmFull = false },
+            title = { Text(stringRes(R.string.reset_full_title)) },
+            text = { Text(stringRes(R.string.reset_full_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmFull = false
+                    state.fullReset()
+                }) {
+                    Text(
+                        stringRes(R.string.reset_full_do),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmFull = false }) {
                     Text(stringRes(R.string.reset_cancel))
                 }
             }

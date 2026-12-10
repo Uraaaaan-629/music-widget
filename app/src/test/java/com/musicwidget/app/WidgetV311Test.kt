@@ -27,7 +27,7 @@ import javax.xml.parsers.DocumentBuilderFactory
  *  3. 他機種でも読める「使い方」とプライバシーポリシーの文面
  *  4. 対応アプリ9個（YouTube Music / AWA / SoundCloud / Nintendo Music / ボカコレ）
  *  5. 更新のお知らせの初回だけ表示
- *  6. versionCode 36 / versionName 3.1.1
+ *  6. versionCode 38 / versionName 3.2-bate3（現行）
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -173,21 +173,26 @@ class WidgetV311Test {
     // ------------------------------------- 2. 設定の「その他」親項目 ---------
 
     @Test
-    fun theMiscParentOwnsResetPrivacyAndUpdates() {
+    fun theMiscParentOwnsPrivacyAndUpdates() {
         // 親（MISC）が1段目、子が2段目。戻ると親へ戻る段構成になっている。
         assertEquals(1, Route.MISC.depth)
+        // v3.2-bate10: 準備・使い方・リセットは「その他」の中（2段目）へ移した。
         assertEquals(2, Route.RESET.depth)
+        assertEquals(2, Route.PREPARE.depth)
+        assertEquals(2, Route.USAGE.depth)
         assertEquals(2, Route.PRIVACY.depth)
         assertEquals(2, Route.UPDATES.depth)
         // 文面が揃っている。
         for (name in listOf(
-            "misc_title", "sheet_misc_subtitle", "reset_subtitle",
+            "misc_title", "reset_subtitle",
             "privacy_title", "privacy_subtitle", "privacy_body", "privacy_updated",
-            "updates_title", "updates_subtitle", "update_31_changes",
-            "update_dialog_title", "update_dialog_body", "update_dialog_ok"
+            "updates_title", "updates_subtitle", "update_32_changes",
+            "update_dialog_title", "update_dialog_ok"
         )) {
             assertTrue("$name が空", string(name).isNotBlank())
         }
+        // v3.2: update_dialog_body は表示しない（空でよい。資源としては残す）。
+        assertTrue(string("update_dialog_body").isEmpty())
         assertEquals("その他", string("misc_title"))
         assertEquals("プライバシーポリシー", string("privacy_title"))
     }
@@ -196,23 +201,22 @@ class WidgetV311Test {
 
     @Test
     fun theUsageTextWorksOnAnyAndroidDevice() {
+        // v3.2-bate13: 本人指定の文面へ全面差し替え。
         val steps = string("steps_body")
-        // 機種で名前が違うことの補足。
-        assertTrue(steps.contains("機種"))
-        // 一般的な呼称（設定 → アプリ、ホーム画面の長押し → ウィジェット）。
+        assertTrue(steps.contains("■通知へのアクセスを許可する"))
+        assertTrue(steps.contains("■ウィジェットを使う"))
+        assertTrue(steps.contains("■うまく動かない場合"))
         assertTrue(steps.contains("「設定」"))
         assertTrue(steps.contains("「アプリ」"))
         assertTrue(steps.contains("通知へのアクセス"))
-        assertTrue(steps.contains("長押し"))
         assertTrue(steps.contains("ウィジェット"))
-        // 省電力の除外も一般的な書き方で、機種名を決め打ちしない。
         assertTrue(steps.contains("バッテリー"))
-        assertTrue(steps.contains("最適化"))
+        assertTrue(steps.contains("制限なし（最適化しない）"))
+        // 機種で表示が違うことの補足。
+        assertTrue(steps.contains("お使いの端末によって表示が異なる場合があります。"))
         for (galaxyOnly in listOf("Galaxy の設定", "Samsung", "One UI の設定")) {
             assertFalse("Galaxy 限定の言い回し: $galaxyOnly", steps.contains(galaxyOnly))
         }
-        // One UI デザインが Galaxy 専用ではないことも書いてある。
-        assertTrue(steps.contains("Galaxy 専用ではありません"))
     }
 
     @Test
@@ -223,26 +227,27 @@ class WidgetV311Test {
         assertTrue(policy.contains("メディアセッション"))
         assertTrue(policy.contains("設定"))
         assertTrue(policy.contains("最後に再生した曲"))
-        // 送信しないこと。
-        assertTrue(policy.contains("外部へ送信"))
-        // v3.1.2 で最新版チェックのために INTERNET を持つので、その旨が
-        // ポリシーに書いてある（v3.1.1 までの「権限が無い」から変わった）。
-        assertTrue(policy.contains("GitHub のリリース情報"))
+        // v3.2-bate13: 外部通信を「一切しない」とは書かず、通信先を明記している。
+        assertTrue(policy.contains("外部サービスと通信"))
+        assertTrue(policy.contains("LRCLIB"))
+        assertTrue(policy.contains("歌詞"))
         // アンインストールで消えること。
         assertTrue(policy.contains("アンインストール"))
         // 断定的に嘘をつかない（保存しているものは保存していると書く）。
-        assertTrue(policy.contains("ジャケット画像"))
+        assertTrue(policy.contains("アルバムアート"))
     }
 
     @Test
-    fun theInternetPermissionIsOnlyForTheUpdateCheck() {
-        // v3.1.2 以降は最新版チェックのために INTERNET を持つ。
-        // 曲名・設定を送るための権限ではなく、アプリ内インストールもしないことを固定する。
+    fun theInternetPermissionIsOnlyForLyrics() {
+        // v3.2: 歌詞の取得のためだけに INTERNET を持つ。更新用の
+        // REQUEST_INSTALL_PACKAGES は持たない（Play プロテクト対策のまま）。
         val manifest = File("src/main/AndroidManifest.xml").let {
             if (it.isFile) it else File("app/src/main/AndroidManifest.xml")
         }.readText()
         assertTrue(manifest.contains("android.permission.INTERNET"))
-        assertFalse(manifest.contains("android.permission.REQUEST_INSTALL_PACKAGES"))
+        assertFalse(
+            manifest.contains("android.permission.REQUEST_INSTALL_PACKAGES")
+        )
     }
 
     // ------------------------------------------------ 4. 対応アプリ9個 ------
@@ -283,30 +288,28 @@ class WidgetV311Test {
     }
 
     @Test
-    fun theUpdateNotesMentionTheNewPlayers() {
-        val changes = string("update_31_changes")
-        for (name in listOf("YouTube Music", "AWA", "SoundCloud", "Nintendo Music", "ボカコレ")) {
-            assertTrue("$name が更新内容に無い", changes.contains(name))
+    fun theUpdateNotesMentionTheNewFeatures() {
+        val changes = string("update_32_changes")
+        // v3.2 の見どころが書いてある。
+        for (word in listOf("UI", "at Music", "歌詞", "プライバシー", "バグ")) {
+            assertTrue("$word が更新内容に無い", changes.contains(word))
         }
-        assertTrue(changes.contains("9"))
-        // 曲名が小さくなる不具合の修正も書いてある。
-        assertTrue(changes.contains("小さくなる"))
     }
 
     // --------------------------------------------- 5. 更新のお知らせ ---------
 
     @Test
     fun theUpdateNoticeShowsOnceForAnUpgrade() {
-        // 旧バージョン（35）から 36 へ上がった → 出す。
-        assertTrue(UpdateNotice.shouldShow(lastSeen = 35, current = 36, hasStoredSettings = true))
-        // 一度出したら（36 を保存済み）→ 出さない。
-        assertFalse(UpdateNotice.shouldShow(lastSeen = 36, current = 36, hasStoredSettings = true))
+        // 旧バージョン（36）から 37 へ上がった → 出す。
+        assertTrue(UpdateNotice.shouldShow(lastSeen = 36, current = 37, hasStoredSettings = true))
+        // 一度出したら（37 を保存済み）→ 出さない。
+        assertFalse(UpdateNotice.shouldShow(lastSeen = 37, current = 37, hasStoredSettings = true))
         // 新規インストール（設定も前回の版も無い）→ 出さない。
-        assertFalse(UpdateNotice.shouldShow(lastSeen = 0, current = 36, hasStoredSettings = false))
+        assertFalse(UpdateNotice.shouldShow(lastSeen = 0, current = 37, hasStoredSettings = false))
         // 旧版から上書きした直後（前回の版は未保存でも設定がある）→ 出す。
-        assertTrue(UpdateNotice.shouldShow(lastSeen = 0, current = 36, hasStoredSettings = true))
+        assertTrue(UpdateNotice.shouldShow(lastSeen = 0, current = 37, hasStoredSettings = true))
         // APK を入れ直して版が戻ったとき → 出さない。
-        assertFalse(UpdateNotice.shouldShow(lastSeen = 40, current = 36, hasStoredSettings = true))
+        assertFalse(UpdateNotice.shouldShow(lastSeen = 40, current = 37, hasStoredSettings = true))
     }
 
     @Test
@@ -316,13 +319,13 @@ class WidgetV311Test {
         // 設定を保存した端末は「新規インストール」ではない。
         assertTrue(WidgetPrefs.hasStoredSettings(context))
         assertEquals(0, WidgetPrefs.lastSeenVersionCode(context))
-        WidgetPrefs.setLastSeenVersionCode(context, 36)
-        assertEquals(36, WidgetPrefs.lastSeenVersionCode(context))
+        WidgetPrefs.setLastSeenVersionCode(context, 37)
+        assertEquals(37, WidgetPrefs.lastSeenVersionCode(context))
         // 同じ版ではもう出ない。
         assertFalse(
             UpdateNotice.shouldShow(
                 WidgetPrefs.lastSeenVersionCode(context),
-                current = 36,
+                current = 37,
                 hasStoredSettings = true
             )
         )
@@ -335,9 +338,8 @@ class WidgetV311Test {
         val gradle = File("build.gradle.kts").let {
             if (it.isFile) it else File("app/build.gradle.kts")
         }.readText()
-        // v3.1.4: 公開用の最新版（このテストは「版が上がったら書き換える」）。
-        assertTrue(gradle.contains("versionCode = 39"))
-        assertTrue(gradle.contains("versionName = \"3.1.4\""))
+        assertTrue(gradle.contains("versionCode = 52"))
+        assertTrue(gradle.contains("versionName = \"3.2\""))
     }
 
     // ------------------------------------------------------ helpers ---------

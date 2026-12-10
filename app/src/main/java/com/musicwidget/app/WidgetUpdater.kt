@@ -16,10 +16,46 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
+
+/**
+ * v3.2-bate12: 曲送り直後に「ジャケ写が届くまで描かない」ための純粋な判断。
+ *
+ * Apple Music は新しい曲名を先に送り、ジャケ写を 0.3〜1.5 秒後に送ってくる。
+ * 曲名が変わった瞬間に描くと、ジャケ写も文字も無い「白い絵」をフェードの
+ * 新しい絵にしてしまう（実機動画 1000020896 の白飛び）。
+ *
+ * ここでは「待つか、描くか」だけを決める（タイマーは WidgetUpdater 側）。
+ */
+internal object ArtGate {
+
+    /** 再試行の間隔（ミリ秒）。Apple Music のジャケ写が届くまでに十分。 */
+    const val RETRY_MS = 180L
+
+    /** 再試行の上限（180ms × 6 ≒ 1.1 秒）。これを過ぎたらジャケ写なしで描く。 */
+    const val MAX_RETRIES = 6
+
+    internal enum class Action { DRAW, WAIT }
+
+    /**
+     * @param fade フェード切り替えが ON か（OFF なら待たない）
+     * @param hasArt その曲のジャケ写がもうあるか
+     * @param attempt これまでに待った回数（0 が最初）
+     */
+    fun decide(fade: Boolean, hasArt: Boolean, attempt: Int): Action = when {
+        !fade -> Action.DRAW
+        hasArt -> Action.DRAW
+        attempt < MAX_RETRIES -> Action.WAIT
+        else -> Action.DRAW
+    }
+}
 
 /**
  * Builds and pushes the RemoteViews for every placed widget, for both designs:
@@ -55,6 +91,22 @@ object WidgetUpdater {
     enum class Style { ONE_UI, M3 }
 
     private const val ART_SIZE_PX = 320
+
+    /**
+     * v3.2-bate7: One UI の2行系ウィジェット（2×2 / 2×3 / 2×4）の標準の角丸（dp）。
+     *
+     * これまでは 36dp で、Galaxy One UI 8 の純正ウィジェット（22〜24dp）より
+     * 1.5倍丸く浮いて見えていた。純正に揃えて 24dp にする。1行系はカプセル
+     * （高さの半分）のまま。[OneUiShape] のリーフ・しずくの「大きい角」も
+     * この値を使う。M3 の角丸（[M3Style] / [M3Canvas]）には影響しない。
+     */
+    internal const val TWO_ROW_RADIUS_DP = 24f
+
+    /**
+     * v3.2-bate11: 純正寄り 2×2 の、明るい幕の上に置く濃い文字色。
+     * 純正ウィジェットと同じ、わずかに青みのある黒。
+     */
+    internal val STOCK_INK_DARK = 0xFF1B1B1F.toInt()
 
     /** M3 2×2 の外側余白（widget_m3_2x2.xml の padding と揃える）。
      *  v3.1-beta9: 案3（左に大きなジャケ写・右に縦一列のボタン）でも 6dp のまま。
@@ -137,6 +189,35 @@ object WidgetUpdater {
     /** v3.1-beta10: 2×2 の縦一列で、▶ の上下に空ける余白（dp）。 */
     internal const val M3_SQUARE_PLAY_MARGIN_DP = 2f
 
+    /**
+     * v3.2-bate3: 6サイズ×2デザインの組み立てをメインスレッドから逃がすための
+     * 単一ワーカー。ボタン操作や曲送りの直後にホームが固まらないようにする。
+     * 最後の状態だけ送ればよいので、実行待ちは1件にまとめる（[updateQueued]）。
+     */
+    private val updateExecutor by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "widget-update").apply { isDaemon = true }
+        }
+    }
+    private val updateQueued = AtomicBoolean(false)
+
+    /**
+     * v3.2-bate11: ウィジェットへの送信を1本に直列化するロック。
+     *
+     * 曲送りの全体更新（[updateAll]）、1秒ティッカー（[updateProgressOnly]）、
+     * フェードの後始末（[hideFadeOverlay]）がそれぞれ別のスレッドから
+     * `updateAppWidget` を呼ぶため、組み立てと送信の途中で別の更新が割り込むと、
+     * 古い状態を組んだ RemoteViews が後から届いて新しい表示を上書きすることが
+     * あった（歌詞がたまに戻る・フリーズする原因）。
+     */
+    private val pushLock = Any()
+
+    /** v3.2-bate11: バー・歌詞の更新が実行待ちか（キューを溜めない）。 */
+    private val progressQueued = AtomicBoolean(false)
+
+    /** v3.2-bate11: 待っている間に歌詞の行が変わったか（スキップしても絵を抜かない）。 */
+    private val pendingLyric = AtomicBoolean(false)
+
     /** v3.1-beta8: 2×2 でジャケ写と曲名の間に空ける隙間（dp）。 */
     internal const val M3_SQUARE_TITLE_GAP_DP = 7f
 
@@ -161,12 +242,8 @@ object WidgetUpdater {
     private const val RC_TOGGLE = 12
     private const val RC_NEXT = 13
     private const val RC_OPEN = 14
-
-    /** v3.1.3: 更新ありドット（アプリの更新確認ダイアログを開く）。 */
-    private const val RC_UPDATE = 15
-
-    /** v3.1.4: 案内カードをタップしたときに開くリリースページ。 */
-    private const val RC_LOCK = 16
+    private const val RC_LOCK = 15
+    private const val RC_UPDATE = 16
 
     /** The white ink the widget uses on dark surfaces. */
     private const val INK_WHITE = 0xFFFFFFFF.toInt()
@@ -244,8 +321,64 @@ object WidgetUpdater {
         Variant(340f, 165f, R.layout.widget_m3_2x4, false, 22f)
     )
 
-    private fun variants(style: Style): List<Variant> =
+    internal fun variants(style: Style): List<Variant> =
         if (style == Style.M3) M3_VARIANTS else ONE_UI_VARIANTS
+
+    /**
+     * v3.2-bate4: 1サイズ分の RemoteViews を組み立てる（本番・プレビュー・テストで同じ道筋）。
+     * [artOverride] はジャケ写の差し替え（プレビュー・テスト用。null なら今の曲）。
+     */
+    internal fun boundViews(
+        context: Context,
+        style: Style,
+        variant: Variant,
+        artOverride: Bitmap? = null,
+        cell: Pair<Float, Float>? = null
+    ): RemoteViews {
+        val views = RemoteViews(context.packageName, layoutFor(context, variant, style))
+        bind(context, views, variant, style, artOverride, cell)
+        // v3.2-bate6: フェード用の常駐 ViewFlipper は、ふだん全部 GONE。
+        // 新しいレイアウトを inflate するたびに確実に隠す（残り防止）。
+        hideAllFlippers(views)
+        return views
+    }
+
+    /** v3.2-bate6: 常駐 ViewFlipper を全部隠す。 */
+    internal fun hideAllFlippers(views: RemoteViews) {
+        for (id in FADE_FLIPPER_IDS) {
+            views.setViewVisibility(id, View.GONE)
+        }
+    }
+
+    /**
+     * v3.2-bate6: 速さごとの常駐 ViewFlipper と、その2枚の子の ID。
+     *
+     * レイアウト XML に最初から入っているので、inflate した時点で1枚目
+     * （前の絵）が描かれる。2枚目（新しい絵）へ setDisplayedChild するだけで、
+     * in/out アニメが確実に走る（addView 方式の「フェードが飛ぶ」不具合の修正）。
+     */
+    internal class FadeSlots(
+        val flipperId: Int,
+        val oldId: Int,
+        val newId: Int
+    )
+
+    internal val FADE_FLIPPER_IDS = intArrayOf(
+        R.id.widget_flipper_040,
+        R.id.widget_flipper_070,
+        R.id.widget_flipper_100
+    )
+
+    /**
+     * v3.2-bate10: フェードの速さの選択を廃止したので、常に 0.7 秒の
+     * ViewFlipper（`widget_flipper_070`）を使う。
+     *
+     * レイアウトには bate6 で入れた 0.4 / 0.7 / 1.0 秒の3つが残っているが、
+     * 使うのはこの1つだけ（ほかは GONE のまま。古い版との互換のため消していない）。
+     * [durationMs] は旧設定の移行用に受け取るだけで、どの値でも 0.7 秒を使う。
+     */
+    internal fun fadeSlots(durationMs: Int = WidgetPrefs.FADE_DEFAULT_MS): FadeSlots =
+        FadeSlots(R.id.widget_flipper_070, R.id.widget_flipper_070_a, R.id.widget_flipper_070_b)
 
     /**
      * v3.1-beta1: M3 で新しいスタイル（ぼかし・2色・円形・レコード）を
@@ -256,7 +389,15 @@ object WidgetUpdater {
      * 均等スケールで置く（fitCenter）レイアウトを使う。
      */
     private fun layoutFor(context: Context, variant: Variant, style: Style): Int {
-        if (style != Style.M3) return variant.layout
+        if (style != Style.M3) {
+            // v3.2-bate11: One UI の 2×2 だけ、鼻正寄りの「全面ジャケ写」レイアウト。
+            // （本人確定案 downloads/ideas/mw_oneui_2x2_stock.png。他のサイズと
+            //   Material 3 は従来のまま）
+            if (variant.heightDp >= 120f && variant.widthDp < 200f) {
+                return R.layout.widget_2x2_stock
+            }
+            return variant.layout
+        }
         val twoRows = variant.heightDp >= 120f
         // v3.1-beta7: 狭い 1×2 は、操作列が右エリアに収まるよう詰めたレイアウト。
         if (!twoRows && variant.widthDp < 215f) return R.layout.widget_m3_1row_narrow
@@ -506,10 +647,15 @@ object WidgetUpdater {
         m3: Boolean,
         lines: Int,
         container: String,
-        withArtist: Boolean
+        withArtist: Boolean,
+        /** v3.2: 歌詞を出すときは、曲名1行＋歌詞のぶんだけ高さを空ける。 */
+        lyrics: Boolean = false
     ): Metrics {
         val twoRows = variant.heightDp >= 120f
         val square = twoRows && variant.widthDp < 200f
+        // 歌詞は 2行以上のサイズにだけ出し、出すときはアーティスト名を譲る
+        // （曲名・歌詞・ボタンで縦が埋まるため）。
+        val showArtist = withArtist && !lyrics
 
         // ------------------------------------------------------------ One UI --
         // v3.1-beta2: One UI は v3.0 の寸法に戻す。v3.1-beta1 では曲名を
@@ -521,6 +667,25 @@ object WidgetUpdater {
         // 1行レイアウトに合わせたものだったので撤去。v3.0 のようにレイアウト
         // 自身の寸法に任せる（実行時の上書きは 2行設定のときのジャケ写だけ）。
         if (!m3) {
+            // v3.2-bate11: One UI の 2×2 だけ鼻正寄りの「全面ジャケ写」。
+            // ジャケ写はレイアウト側でセルいっぱい（実行時の寸法上書きはしない）。
+            // 曲名は 2行まで、歌詞 ON のときは1行にして歌詞のぶんを空ける。
+            if (twoRows && variant.widthDp < 200f) {
+                return Metrics(
+                    artDp = 0f,
+                    controlsDp = 0f,
+                    playDp = 0f,
+                    skipDp = 0f,
+                    paddingDp = 0f,
+                    endPaddingDp = 0f,
+                    startExtraDp = 0f,
+                    titleSp = if (lyrics) 15.5f else 17f,
+                    artistSp = if (lyrics) 10.5f else 11.5f,
+                    showArtist = showArtist,
+                    titleLines = if (lyrics) 1 else maxOf(lines, 2),
+                    artistInline = false
+                )
+            }
             // v3.1-beta5: v3.0 の寸法の決め方（titleSize / controlsHeightDp / artSizeDp）を
             // そのまま使う。1行の曲名は layout の textSize ではなく、v3.0 と同じく
             // 内側の高さから逆算した値（1×2 は 17sp、2行なら 14.4sp）。
@@ -538,19 +703,28 @@ object WidgetUpdater {
             // 「ハルジ…」と省略されてしまう（プレビューで確認）。1×2 は従来どおり
             // 下に出すアーティスト名のぶんだけ曲名を詰める。
             val inlineArtist = !twoRows && variant.widthDp >= 215f
-            val artistBelow = withArtist && !inlineArtist
+            val artistBelow = showArtist && !inlineArtist
             val title = titleSize(variant.titleSp, twoRows, lines, artistBelow)
             return Metrics(
-                artDp = if (square && lines == 2) 64f else 0f,
-                controlsDp = controlsHeightDp(twoRows, square, lines, false, withArtist) ?: 0f,
-                playDp = 0f,
+                // v3.2-bate6: 2×2 は「上段左に大きなジャケ写・右に縦並びの
+                // 操作ボタン、下段に左寄せの文字」。歌詞 ON のときは 165dp に
+                // 収めるため 88dp に詰める（歌詞 OFF は 104dp）。
+                artDp = when {
+                    square && lyrics -> 86f
+                    square -> 104f
+                    else -> 0f
+                },
+                controlsDp = if (square) (if (lyrics) 86f else 104f)
+                else controlsHeightDp(twoRows, square, lines, false, withArtist) ?: 0f,
+                playDp = if (square) (if (lyrics) 36f else 44f) else 0f,
+                skipDp = if (square) (if (lyrics) 26f else 30f) else 0f,
                 paddingDp = 0f,
                 endPaddingDp = 0f,
                 startExtraDp = 0f,
                 titleSp = title,
                 artistSp = artistSize(title, oneRow = !twoRows),
-                showArtist = withArtist,
-                titleLines = lines,
+                showArtist = showArtist,
+                titleLines = if (lyrics) 1 else lines,
                 // v3.1-beta9: One UI の 1×3 / 1×4 はアーティスト名を曲名の横に
                 // 並べる（widget_1x3 / 1x4）。1×2 と 2×2〜2×4 は文字欄が狭く、
                 // 横に並べると曲名が 1〜3文字で切れてしまうため、従来どおり
@@ -617,7 +791,7 @@ object WidgetUpdater {
         //   中身のブロックは縦中央なので、アーティスト名の有無で下だけ余らない。
         if (square) {
             // 曲名は 2行まで使う（1行だと長い曲名が切れる）。
-            val squareLines = maxOf(lines, 2)
+            val squareLines = if (lyrics) 1 else maxOf(lines, 2)
             val pad = M3_SQUARE_PADDING_DP
             val inner = variant.heightDp - pad * 2f
             // v3.1-beta9: 実機の CJK フォントは行高が文字サイズの約 1.45 倍。
@@ -630,14 +804,20 @@ object WidgetUpdater {
             val artistSp = artistSize(preferredTitle, large = true)
             // v3.1: アーティスト名は曲名の下に1行ぶん入るので、その高さも先に引く
             // （横並びだった beta10〜beta11 では不要だった）。
-            val artistBlock = if (withArtist) artistSp * titleLineH + 1f else 0f
-            val byHeight = inner - M3_SQUARE_TITLE_GAP_DP - artistBlock -
+            val artistBlock = if (showArtist) artistSp * titleLineH + 1f else 0f
+            // v3.2: 歌詞（現在＋次）のぶんも先に引く。2行を 10.5sp で見る。
+            // v3.2-bate9: 現在行が2行に折り返すことがあるので、3行ぶん（40dp）を
+            // 先に空ける。30dp のままだと、2行の歌詞＋次の行が枠の角丸に
+            // かぶって見えていた。
+            val lyricBlock = if (lyrics) 40f else 0f
+            val byHeight = inner - M3_SQUARE_TITLE_GAP_DP - artistBlock - lyricBlock -
                 preferredTitle * squareLines * titleLineH
             val artDp = minOf(
                 m3SquareArtDp(variant.widthDp, variant.heightDp, container),
                 byHeight
-            ).coerceAtLeast(64f)
-            val titleBlock = (inner - artDp - M3_SQUARE_TITLE_GAP_DP - artistBlock)
+            ).coerceAtLeast(48f)
+            val titleBlock = (inner - artDp - M3_SQUARE_TITLE_GAP_DP - artistBlock -
+                lyricBlock)
                 .coerceAtLeast(squareLines * 10.5f * titleLineH)
             val title = minOf(preferredTitle, titleBlock / (squareLines * titleLineH))
                 .coerceAtLeast(10.5f)
@@ -667,7 +847,7 @@ object WidgetUpdater {
                 startExtraDp = m3SquareCornerInsetDp(container) + M3_SQUARE_START_SHIFT_DP,
                 titleSp = title,
                 artistSp = artistSp,
-                showArtist = withArtist,
+                showArtist = showArtist,
                 titleLines = squareLines,
                 // v3.1: アーティスト名は曲名の下（縦並び）なので、横並びの幅計算はしない。
                 artistInline = false
@@ -676,10 +856,11 @@ object WidgetUpdater {
 
         // 2×3 / 2×4（横並び）は XML のまま。ジャケ写だけ大きくする。
         val artDp = m3ArtDp(variant.widthDp, true, container)
-        val controls = controlsHeightDp(twoRows, false, lines, true, withArtist, artDp) ?: 46f
-        val play = playSizeDp(twoRows, false, lines, true, withArtist, artDp)
+        val controls = controlsHeightDp(twoRows, false, lines, true, showArtist, artDp) ?: 46f
+        val play = playSizeDp(twoRows, false, lines, true, showArtist, artDp)
         val title = titleSize(
-            variant.titleSp, twoRows, lines, withArtist, contentDp = artDp, artDp = artDp
+            variant.titleSp, twoRows, if (lyrics) 1 else lines, showArtist,
+            contentDp = artDp, artDp = artDp
         )
         return Metrics(
             artDp = artDp,
@@ -690,8 +871,8 @@ object WidgetUpdater {
             startExtraDp = 0f,
             titleSp = title,
             artistSp = artistSize(title, oneRow = false, large = true),
-            showArtist = withArtist,
-            titleLines = lines
+            showArtist = showArtist,
+            titleLines = if (lyrics) 1 else lines
         )
     }
 
@@ -898,23 +1079,335 @@ object WidgetUpdater {
         return placedResult
     }
 
+    // ------------------------------------------- v3.2-bate12: ジャケ写待ち --//
+
+    private val artGateLock = Any()
+    private var artGateToken = 0
+    private var artGateKey: String? = null
+    private var artGateTries = 0
+    private val artGateHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    /** いまジャケ写を待っているか（テスト・診断用）。 */
+    internal fun isWaitingForArt(): Boolean = synchronized(artGateLock) { artGateKey != null }
+
+    /** いまの再試行回数（テスト用）。 */
+    internal fun artRetryCount(): Int = synchronized(artGateLock) { artGateTries }
+
+    private fun artGatePendingKey(): String? = synchronized(artGateLock) { artGateKey }
+
+    /**
+     * v3.2-bate12: 180ms 後に再試行を予約する。上限に達していたら false。
+     *
+     * 世代番号でキャンセル管理するので、連続で曲が変わっても古い再試行が
+     * 新しい曲を上書きしない。
+     */
+    private fun scheduleArtRetry(context: Context, key: String): Boolean {
+        val app = context.applicationContext
+        val token: Int
+        synchronized(artGateLock) {
+            if (artGateKey != key) {
+                artGateKey = key
+                artGateTries = 0
+            }
+            if (artGateTries >= ArtGate.MAX_RETRIES) {
+                artGateTries = 0
+                artGateKey = null
+                return false
+            }
+            artGateTries++
+            artGateToken++
+            token = artGateToken
+        }
+        artGateHandler.postDelayed({
+            val alive = synchronized(artGateLock) { token == artGateToken }
+            if (alive) updateAllAsync(app)
+        }, ArtGate.RETRY_MS)
+        return true
+    }
+
+    /** ジャケ写が届いた・あきらめた。待ち状態を解除する。 */
+    private fun clearArtRetry() {
+        synchronized(artGateLock) {
+            artGateToken++
+            artGateKey = null
+            artGateTries = 0
+        }
+    }
+
+    /** テスト用: ジャケ写待ちを解除する。 */
+    internal fun clearArtWaitForTest() = clearArtRetry()
+
+    /**
+     * v3.2-bate3: [updateAll] を単一ワーカーへ逃がす。ホームのボタン操作・曲送りの
+     * ハンドラから呼ぶと、(6サイズ×2デザインの組み立て)でメインスレッドが詰まらない。
+     */
+    fun updateAllAsync(context: Context) {
+        val app = context.applicationContext
+        if (!updateQueued.compareAndSet(false, true)) return
+        updateExecutor.execute {
+            updateQueued.set(false)
+            try {
+                updateAll(app)
+            } catch (ignored: Throwable) {
+                // 次の更新で追いつく（アプリを落とさない）。
+            }
+        }
+    }
+
     /** Pushes the current state to every placed widget of BOTH designs. */
     fun updateAll(context: Context) {
         val app = context.applicationContext
-        // v3.1.3: 更新の有無を、前回から6〜12時間経っていれば裏のスレッドで見に行く
-        // （アプリを開かない人でもウィジェットのドットで気づけるように）。
-        // ここは待たない（ディスクにある前回の結果で先に描く）。
+        // v3.1.3 移植: 更新の有無を、前回から8時間以上経っていれば裏で見に行く。
+        // ここは待たない（保存済みの結果で先に描く）。PRIVATE の間は 404 を
+        // 静かに「更新なし」として扱う。
         try {
             UpdateState.maybeCheckAsync(app)
         } catch (t: Throwable) {
             // 確認の失敗でウィジェットの更新を止めない。
         }
-        val manager = AppWidgetManager.getInstance(app) ?: return
-        updateProvider(app, manager, MusicWidgetProvider::class.java, Style.ONE_UI)
-        updateProvider(app, manager, MaterialMusicWidgetProvider::class.java, Style.M3)
+        // v3.2-bate11: 送信は1本ずつ。1秒ティッカー（歌詞・バー）と曲送りの
+        // 全体更新が重なると、古い状態を組み立てた RemoteViews が後から届いて
+        // 新しい表示を上書きすることがあった（歌詞がたまに戻る・固まる）。
+        // 組み立てと送信をまとめて直列化する。
+        synchronized(pushLock) {
+            val observation = WidgetTransition.observe()
+            // v3.2-bate5: 設定は「フェード切り替え」の ON/OFF だけ。ON のとき、曲が
+            // 実際に変わった更新で前の絵から新しい絵へクロスフェードする。
+            if (observation.changed) {
+                if (WidgetPrefs.fadeEnabled(app)) {
+                    // v3.2-bate12: **ジャケ写が届くまで描き直さない**。
+                    //
+                    // 曲送り直後、Apple Music は「新しい曲名・ジャケ写なし」を
+                    // 先に送ってくる。そこで描くと、ジャケ写も文字もない「白い絵」
+                    // をフェードの新しい絵としてキャプチャしてしまい、白飛びして
+                    // 見えていた（実機動画 1000020896 の真因）。
+                    // ジャケ写が来るまで前の絵を出したまま、180ms ずつ再試行する。
+                    if (NowPlaying.albumArtFor(NowPlaying.title, NowPlaying.artist) == null &&
+                        ArtGate.decide(fade = true, hasArt = false, attempt = artRetryCount()) ==
+                        ArtGate.Action.WAIT
+                    ) {
+                        scheduleArtRetry(app, observation.key)
+                        return
+                    }
+                    clearArtRetry()
+                    WidgetTransition.armFade()
+                    updateAllQuiet(app)
+                    LyricsRepository.maybeFetch(app)
+                    return
+                }
+            } else if (artGatePendingKey() != null) {
+                // v3.2-bate12: ジャケ写待ちの再試行。来ていたらフェード付きで描く。
+                if (NowPlaying.albumArtFor(NowPlaying.title, NowPlaying.artist) != null) {
+                    clearArtRetry()
+                    WidgetTransition.armFade()
+                    updateAllQuiet(app)
+                    LyricsRepository.maybeFetch(app)
+                    return
+                }
+                if (ArtGate.decide(
+                        fade = true, hasArt = false, attempt = artRetryCount()
+                    ) == ArtGate.Action.WAIT
+                ) {
+                    scheduleArtRetry(app, artGatePendingKey() ?: observation.key)
+                    return
+                }
+                // タイムアウト: 最後の1枚（ジャケ写なし）で描く。
+                clearArtRetry()
+                WidgetTransition.armFade()
+                updateAllQuiet(app)
+                LyricsRepository.maybeFetch(app)
+                return
+            }
+            // v3.2-bate9: 曲が変わっていない更新（再生/一時停止・シークバー・設定）が
+            // フェードの最中に来ても、**その場で全体を作り直さない**。
+            //
+            // v3.2-bate12: 合成フレームの列を壊さないよう、フェード中は送らずに
+            // 待ち、終わってから1回だけ最新の状態で送り直す。
+            if (WidgetTransition.isFadeActive() || WidgetTransition.hasActiveSequence()) {
+                WidgetTransition.refreshAfterFade(app)
+                return
+            }
+            updateAllQuiet(app)
+        }
+        // v3.2: 歌詞が ON なら、この曲の歌詞を取りに行く（取得後にもう一度塗り直す）。
+        LyricsRepository.maybeFetch(app)
     }
 
-    private fun updateProvider(
+    /** 曲の変化を見ずに、いまの状態を送る（フェードの前後などから使う）。 */
+    internal fun updateAllQuiet(context: Context) {
+        val app = context.applicationContext
+        val manager = AppWidgetManager.getInstance(app) ?: return
+        val fade = WidgetTransition.consumeFade()
+        updateProvider(
+            app, manager, MusicWidgetProvider::class.java, Style.ONE_UI, null, fade,
+            sendOffsetMs = 0L
+        )
+        // v3.2-bate14: One UI と M3 がまったく同じミリ秒に updateAppWidget を
+        // 連発すると、ランチャー側が後発（M3）のフレームを間引いて、M3 だけ
+        // フェードが弱く／一瞬で切り替わって見えていた（実機の指摘）。
+        // 2つ目のプロバイダを少しだけ遅らせて、両方に全フレームを届ける。
+        updateProvider(
+            app, manager, MaterialMusicWidgetProvider::class.java, Style.M3, null, fade,
+            sendOffsetMs = PROVIDER_SEND_OFFSET_MS
+        )
+    }
+
+    /**
+     * v3.2-bate14: 2つ目のプロバイダ（Material 3）を送るタイミングのずらし（ms）。
+     *
+     * 同じ瞬間に2つのウィジェットへ `updateAppWidget` を送ると、ホーム側の
+     * キューで片方が落ちやすい。フレームの間隔（約95ms）より十分小さく、
+     * かつ1フレームとして認識されない程度にずらす。
+     */
+    internal const val PROVIDER_SEND_OFFSET_MS = 18L
+
+    /**
+     * v3.2-bate12: フェードを仕掛けたときの「前の絵・新しい絵・実寸」を持ち帰る。
+     *
+     * bate11 の2段階送信（ViewFlipper）は廃止し、ここで持ち帰った2枚から
+     * 中間の合成フレームを作って送る。
+     */
+    internal class FadeCapture {
+        var previous: Bitmap? = null
+        var fresh: Bitmap? = null
+        var variant: Variant? = null
+
+        /** キャプチャした実寸（dp）。フレームを送るサイズ（そのウィジェットの実寸）。 */
+        var widthDp: Float = 0f
+        var heightDp: Float = 0f
+
+        /** 前の絵と新しい絵の両方が撮れていて、フェードできるか。 */
+        fun hasFrames(): Boolean = previous != null && fresh != null && variant != null
+    }
+
+    /**
+     * v3.2-bate12: フェードの中間フレーム1枚ぶんの RemoteViews。
+     *
+     * 本番のレイアウトではなく、**全画面ビットマップ1枚だけ** の専用レイアウト
+     * （`widget_fade_frame.xml`）を使う。サイズ別 map で送る場合も、その
+     * ウィジェットの実寸1エントリだけなので軽い（6サイズ×2デザインを毎フレーム
+     * 組み立てない）。タップは効かないが、フレームは 0.1 秒単位で差し替わる。
+     */
+    internal fun fadeFrameViews(
+        context: Context,
+        bitmap: Bitmap,
+        widthDp: Float,
+        heightDp: Float
+    ): RemoteViews {
+        val single = fadeFrameSingle(context, bitmap)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && widthDp > 0f && heightDp > 0f) {
+            val map = HashMap<SizeF, RemoteViews>()
+            map[SizeF(widthDp, heightDp)] = single
+            return RemoteViews(map)
+        }
+        return single
+    }
+
+    /** フレーム1枚（単一レイアウト）。テストと旧OSの経路。 */
+    internal fun fadeFrameSingle(context: Context, bitmap: Bitmap): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.widget_fade_frame)
+        views.setImageViewBitmap(R.id.widget_fade_image, bitmap)
+        return views
+    }
+
+    /**
+     * v3.2-bate12: 合成フレームの列を送り、最後に実物の全体更新を送る。
+     *
+     * - フレームは 25 / 50 / 75%（decelerate）の3枚。間隔は
+     *   [WidgetTransition.frameIntervalMs]（0.7 秒なら 175ms、0.4 秒なら 130ms）。
+     * - フレームの合間には **何も送らない**（1秒ティッカーのバー・歌詞も止める）。
+     * - 曲が連続で変わったら世代が変わり、古い列のフレームも最後の実物更新も
+     *   捨てる（新しい列だけが走る）。
+     * - フレームが1枚も描かれないランチャーでも、最後の実物更新で必ず正しい
+     *   表示に戻る。
+     */
+    private fun sendCrossFade(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetId: Int,
+        style: Style,
+        capture: FadeCapture,
+        finalViews: RemoteViews,
+        /**
+         * v3.2-bate14: このプロバイダの発送を遅らせる時間（ms）。
+         * One UI と M3 が同じミリ秒に送ると、ランチャーが M3 のフレームを
+         * 間引くため、2つ目（M3）だけ少し後ろへずらす。
+         */
+        sendOffsetMs: Long = 0L
+    ) {
+        val previous = capture.previous ?: return
+        val fresh = capture.fresh ?: return
+        val duration = WidgetPrefs.fadeDurationMs(context)
+        val fade = WidgetTransition.crossFadeFrames(previous, fresh, duration)
+        val key = WidgetTransition.sequenceKey(style.name, appWidgetId)
+        val token = WidgetTransition.beginFrameSequence(key, duration)
+        val widthDp = capture.widthDp
+        val heightDp = capture.heightDp
+        fade.bitmaps.forEachIndexed { index, frame ->
+            val delay = sendOffsetMs + fade.intervalMs * (index + 1)
+            frameHandler.postDelayed({
+                if (!WidgetTransition.frameAlive(key, token)) return@postDelayed
+                try {
+                    manager.updateAppWidget(
+                        appWidgetId,
+                        fadeFrameViews(context, frame, widthDp, heightDp)
+                    )
+                } catch (ignored: Throwable) {
+                    // 送れないランチャーでも、最後の実物更新で戻る。
+                }
+            }, delay)
+        }
+        val total = sendOffsetMs + fade.intervalMs * (fade.bitmaps.size + 1)
+        frameHandler.postDelayed({
+            if (!WidgetTransition.frameAlive(key, token)) return@postDelayed
+            try {
+                manager.updateAppWidget(appWidgetId, finalViews)
+            } catch (ignored: Throwable) {
+                // 次の更新で追いつく。
+            }
+            WidgetTransition.finishFrameSequence(key, token)
+        }, total)
+    }
+
+    // v3.2-bate12: フレーム送信のタイマー（Looper の無いテストでも初期化できるよう遅延生成）。
+    private val frameHandler by lazy { Handler(Looper.getMainLooper()) }
+
+
+    /**
+     * v3.2-bate2: 標準フェードの後始末。枠（widget_flipper_host）を隠すだけの
+     * 部分更新を送る。ウィジェット全体を描き直さないので、フェード後に
+     * チラつかない（以前の 0.38 秒後の全体再描画が原因だった）。
+     */
+    internal fun hideFadeOverlay(context: Context) {
+        val app = context.applicationContext
+        // v3.2-bate3: サイズ別 map の組み直し（12個）は重いので、メインスレッド
+        // （フェード後の Handler）からではなく更新ワーカーで行う。
+        updateExecutor.execute {
+            try {
+                synchronized(pushLock) {
+                    val manager = AppWidgetManager.getInstance(app) ?: return@execute
+                    hideFadeOverlayProvider(app, manager, MusicWidgetProvider::class.java, Style.ONE_UI)
+                    hideFadeOverlayProvider(app, manager, MaterialMusicWidgetProvider::class.java, Style.M3)
+                }
+            } catch (ignored: Throwable) {
+                // 次の全体更新で消える。
+            }
+        }
+    }
+
+    /**
+     * v3.2-bate3: フェード後の枠消し。
+     *
+     * bate2 は単一レイアウトの RemoteViews を `partiallyUpdateAppWidget` して
+     * いた。One UI は responsive（サイズ別 map）で配置されているため、単一
+     * レイアウトの部分更新が適用されず、`widget_flipper_host` が GONE にならずに
+     * 崩れた画像が残り続けることがあった（実機スクショの重大バグ）。
+     *
+     * いまは本番と同じ形（API 31+ はサイズ別 map、旧OSは単一）を組み直して
+     * `updateAppWidget` で送る。各エントリで flipper は GONE、中身も今の曲で
+     * 描き直されているので、見た目は変わらない（＝チラつかない）。
+     */
+    private fun hideFadeOverlayProvider(
         context: Context,
         manager: AppWidgetManager,
         provider: Class<*>,
@@ -925,8 +1418,121 @@ object WidgetUpdater {
         } catch (e: Exception) {
             return
         }
+        // v3.1.4 移植: 強制アップデート中にフェードの後始末が来ても、
+        // 通常の絵で上書きしない（案内カードのまま）。
+        val forced = try {
+            UpdateState.forced(context)
+        } catch (t: Throwable) {
+            null
+        }
         for (id in ids) {
-            update(context, manager, id, style)
+            try {
+                if (forced != null) {
+                    val options: Bundle = try {
+                        manager.getAppWidgetOptions(id)
+                    } catch (e: Exception) {
+                        Bundle()
+                    }
+                    manager.updateAppWidget(id, lockedRemoteViews(context, options, forced, style))
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // v3.2-bate9: 後始末も **そのウィジェットの実寸** で組み直す。
+                    // ここだけ実寸を渡さずに作ると、フェード中に送った絵と
+                    // 余白・ジャケ写の寸法が微妙に違い、枠が消えた瞬間に
+                    // 背景とボタンが1pxズレて見えていた。
+                    val options: Bundle = try {
+                        manager.getAppWidgetOptions(id)
+                    } catch (e: Exception) {
+                        Bundle()
+                    }
+                    manager.updateAppWidget(
+                        id,
+                        responsive(
+                            context, style, null, false,
+                            cellWidthDp = cellWidthDp(options),
+                            cellHeightDp = cellHeightDp(options),
+                            cellVariant = variantFor(options, variants(style)),
+                            // 後始末でキャプチャを増やさない。
+                            captureFrames = false
+                        )
+                    )
+                } else {
+                    val options: Bundle = try {
+                        manager.getAppWidgetOptions(id)
+                    } catch (e: Exception) {
+                        Bundle()
+                    }
+                    val views = legacy(context, options, style, null, false)
+                    manager.partiallyUpdateAppWidget(id, views)
+                }
+            } catch (e: Exception) {
+                // ランチャーによっては失敗する。次の全体更新で消える。
+            }
+        }
+    }
+
+    private fun updateProvider(
+        context: Context,
+        manager: AppWidgetManager,
+        provider: Class<*>,
+        style: Style,
+        artOverride: Bitmap? = null,
+        fade: Boolean = false,
+        /** v3.2-bate14: このプロバイダの発送を遅らせる時間（ms）。 */
+        sendOffsetMs: Long = 0L
+    ) {
+        val ids = try {
+            manager.getAppWidgetIds(ComponentName(context, provider))
+        } catch (e: Exception) {
+            return
+        }
+        // v3.2-bate9: ウィジェットごとに、その場所の実寸で組み立てる。
+        // 以前は1つのウィジェットの options（＝サイズ）で全ウィジェット分の
+        // フェード枠を作っていたため、別サイズで置いた2つ目以降は、違う寸法で
+        // 撮った絵を fitXY で引き伸ばして「背景がズレて縮む」ように見えていた。
+        for (id in ids) {
+            val options: Bundle = try {
+                manager.getAppWidgetOptions(id)
+            } catch (e: Exception) {
+                Bundle()
+            }
+            // v3.2-bate11: フェードのステップ2（約80ms 後に setDisplayedChild(1) を送る）が
+            // 作れるよう、実際に使った絵とサイズを持ち帰る。
+            // ウィジェットごとに作り直す（前のウィジェットの絵を別のサイズへ
+            // 送ってしまわないように）。
+            val capture = FadeCapture()
+            val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                responsive(
+                    context, style, artOverride, fade,
+                    fadeVariant(style, options, fade),
+                    cellWidthDp = cellWidthDp(options),
+                    cellHeightDp = cellHeightDp(options),
+                    cellVariant = variantFor(options, variants(style)),
+                    fadeCapture = capture
+                )
+            } else {
+                legacy(context, options, style, artOverride, fade, capture)
+            }
+            // v3.2-bate12: フェードは「合成フレームを送ってから実物を送る」方式。
+            // キャプチャした実寸でフレームを送るので、そのウィジェットだけの
+            // 1エントリで軽い。前の絵が無い（初回）ときはそのまま送る。
+            if (fade && capture.hasFrames()) {
+                sendCrossFade(context, manager, id, style, capture, views, sendOffsetMs)
+            } else if (sendOffsetMs > 0L) {
+                // v3.2-bate14: ずらす指定があるときは、少し遅らせて送る。
+                frameHandler.postDelayed({
+                    try {
+                        manager.updateAppWidget(id, views)
+                    } catch (e: Exception) {
+                        // ランチャーによっては失敗する。次の更新で追いつく。
+                    }
+                }, sendOffsetMs)
+            } else {
+                try {
+                    manager.updateAppWidget(id, views)
+                } catch (e: Exception) {
+                    // ランチャーによっては失敗する。次の更新で追いつく。
+                }
+            }
         }
     }
 
@@ -948,8 +1554,7 @@ object WidgetUpdater {
         options: Bundle,
         style: Style
     ) {
-        // v3.1.4: 強制アップデートの対象なら、通常の絵の代わりに案内カードを出す。
-        // 曲・操作ボタンは出さないので、ウィジェットからは何も動かせない。
+        // v3.1.4 移植: 強制アップデートの対象なら、通常の絵の代わりに案内カード。
         val forced = try {
             UpdateState.forced(context)
         } catch (t: Throwable) {
@@ -960,20 +1565,19 @@ object WidgetUpdater {
             return
         }
         val views = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            responsive(context, style)
+            responsive(context, style, null, false)
         } else {
-            legacy(context, options, style)
+            legacy(context, options, style, null, false)
         }
         manager.updateAppWidget(appWidgetId, views)
     }
 
     /**
-     * v3.1.4: 強制アップデート中の案内カード。
+     * v3.1.4 移植: 強制アップデート中の案内カード。
      *
-     * 1行（高さ 120dp 未満）は横並びのカプセル、2行以上は縦積みのカードにする
-     * （同じ内容でも、78dp の高さに縦積みは入らないため）。Android 12 以上は
-     * サイズの地図に入れておき、One UI のハンドルで大きさを変えても崩れない
-     * ようにする。タップするとリリースページ（ブラウザ）が開く。
+     * 1行（高さ 120dp 未満）は横並びのカプセル、2行以上は縦積みのカード。
+     * Android 12 以上はサイズ別の地図で返し、ハンドルで大きさを変えても崩れない。
+     * タップするとリリースページ（ブラウザ）が開く。
      */
     internal fun lockedRemoteViews(
         context: Context,
@@ -984,7 +1588,8 @@ object WidgetUpdater {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val map = HashMap<SizeF, RemoteViews>()
             for (variant in variants(style)) {
-                map[SizeF(variant.widthDp, variant.heightDp)] = lockedSingle(context, variant.heightDp < 120f, info)
+                map[SizeF(variant.widthDp, variant.heightDp)] =
+                    lockedSingle(context, variant.heightDp < 120f, info)
             }
             return RemoteViews(map)
         }
@@ -1008,28 +1613,187 @@ object WidgetUpdater {
         return views
     }
 
+    /**
+     * v3.2: 標準フェードの前後の絵を作るのは、そのウィジェットが実際に
+     * 置かれているサイズ1つだけ（6サイズ×2枚を作ると重いため）。
+     * サイズが分からないランチャーでは null（フェードせず普通に切り替える）。
+     */
+    private fun fadeVariant(style: Style, options: Bundle, fade: Boolean): Variant? {
+        if (!fade) return null
+        val width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
+        val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+        if (width <= 0 || height <= 0) return null
+        return variantFor(options, variants(style))
+    }
+
     /** Every size pre-built, so One UI can reflow while the user drags the handle. */
-    private fun responsive(context: Context, style: Style): RemoteViews {
+    internal fun responsive(
+        context: Context,
+        style: Style,
+        artOverride: Bitmap?,
+        fade: Boolean,
+        fadeVariant: Variant? = null,
+        /** v3.2-bate3: 実際に置かれているセルの寸法（dp）。タップ位置の補正に使う。 */
+        cellWidthDp: Float = 0f,
+        cellHeightDp: Float = 0f,
+        cellVariant: Variant? = null,
+        /**
+         * v3.2-bate4: false ならフェード用の現在絵を保存しない（歌詞の更新など、
+         * フェードに関係ない全体更新でキャプチャを増やさない）。
+         */
+        captureFrames: Boolean = true,
+        /** v3.2-bate11: フェードを仕掛けたときの絵とサイズ（ステップ2用）。 */
+        fadeCapture: FadeCapture? = null
+    ): RemoteViews {
         val list = variants(style)
         val map = HashMap<SizeF, RemoteViews>(list.size)
+        val fadeMode = WidgetPrefs.fadeEnabled(context)
         for (variant in list) {
-            val views = RemoteViews(context.packageName, layoutFor(context, variant, style))
-            bind(context, views, variant, style)
+            // 実際に置かれているサイズのエントリだけ、セルの実寸を渡す。
+            val cell = if (cellVariant != null && cellWidthDp > 0f && cellHeightDp > 0f &&
+                sameSize(variant, cellVariant)
+            ) {
+                cellWidthDp to cellHeightDp
+            } else {
+                null
+            }
+            val views = boundViews(context, style, variant, artOverride, cell)
+            // v3.2: 置かれているサイズだけ、前後の絵をキャプチャしてフェードする。
+            // v3.2-bate2: `variant === fadeVariant` は毎回作り直した別インスタンス同士
+            // なので決して一致せず、フェードが一度も出ていなかった。寸法で比べる。
+            // v3.2-bate4: **実際のセル寸法でキャプチャする**（設計サイズで撮って
+            // fitXY で引き伸ばすと、文字・ジャケ写・ボタンが肥大化して見えた）。
+            // 通常の更新でも今の絵を保存しておくので、1回目の曲送りから
+            // 前の絵があり、サイズのずれないフェードになる。
+            val placed = (cellVariant != null && sameSize(variant, cellVariant)) ||
+                (fadeVariant != null && sameSize(variant, fadeVariant))
+            if (captureFrames && fadeMode && placed) {
+                val capW = if (cellWidthDp > 0f) cellWidthDp else variant.widthDp
+                val capH = if (cellHeightDp > 0f) cellHeightDp else variant.heightDp
+                val key = frameKey(style, capW, capH)
+                val fresh = WidgetTransition.capture(context, views, capW, capH)
+                if (fresh != null) {
+                    // フェードの枠を出すのは、ランチャーから実際のサイズが
+                    // 分かっているときだけ（分からないのに 1×4 の設計で
+                    // 枠を出すと、別サイズのセルで引き伸ばされて見える）。
+                    //
+                    // v3.2-bate10: bate9 の「設計サイズと15%以上違うセルは
+                    // フェードしない」ガードは撤廃した。One UI Home が報告する
+                    // セルの寸法は設計値と10〜20%ずれることが多く、実機では
+                    // ほぼ毎回フェードがスキップされて「効かない」状態だった。
+                    // 絵はどちらも **実際のセル寸法** で撮っているので、
+                    // 設計値との差で止める必要はない。
+                    if (fade && fadeVariant != null) {
+                        val previous = WidgetTransition.frame(key)
+                        if (previous != null) {
+                            // v3.2-bate12: 前の絵と新しい絵をキャプチャして持ち帰る。
+                            // 実際の送信（中間フレーム、実物）は updateProvider が行う。
+                            fadeCapture?.let {
+                                it.previous = previous
+                                it.fresh = fresh
+                                it.variant = variant
+                                it.widthDp = capW
+                                it.heightDp = capH
+                            }
+                        }
+                    }
+                    WidgetTransition.storeFrame(key, fresh)
+                }
+            }
             map[SizeF(variant.widthDp, variant.heightDp)] = views
         }
         // The map must not be touched after the RemoteViews is created.
         return RemoteViews(map)
     }
 
+    /**
+     * v3.2-bate4: 標準フェードの「前の絵」を保存するキー。
+     *
+     * 設計サイズではなく **実際に置かれているセルの寸法** をキーに入れる。
+     * 同じスタイルでも置き場所によってセルの大きさが違うため、設計サイズだけで
+     * 共有すると別サイズの絵を引き伸ばして表示してしまう。
+     */
+    internal fun frameKey(style: Style, widthDp: Float, heightDp: Float): String =
+        "${style.name}|${widthDp}x${heightDp}"
+
+    /**
+     * v3.2-bate4: 歌詞の行が変わったときの更新（API 31+ は本番と同じサイズ別 map）。
+     *
+     * `partiallyUpdateAppWidget` に単一レイアウトを渡すと、One UI の responsive
+     * ウィジェットでは弾かれて歌詞が固まる。本番と同じ形で組み直し、歌詞用の
+     * レイアウト・縮小寸法（`lyrics = true` の metrics）で送る。
+     */
+    internal fun lyricUpdateViews(
+        context: Context,
+        style: Style,
+        options: Bundle
+    ): RemoteViews = responsive(
+        context, style, null, false, null,
+        cellWidthDp = cellWidthDp(options), cellHeightDp = cellHeightDp(options),
+        cellVariant = variantFor(options, variants(style)), captureFrames = false
+    )
+
+    /** v3.2-bate2: 寸法だけで「同じサイズの設計」かを比べる（Variant は identity）。 */
+    private fun sameSize(a: Variant, b: Variant): Boolean =
+        a.widthDp == b.widthDp && a.heightDp == b.heightDp
+
     /** API < 31: one RemoteViews, re-picked whenever the launcher reports a new size. */
-    private fun legacy(context: Context, options: Bundle, style: Style): RemoteViews {
+    private fun legacy(
+        context: Context,
+        options: Bundle,
+        style: Style,
+        artOverride: Bitmap?,
+        fade: Boolean,
+        fadeCapture: FadeCapture? = null
+    ): RemoteViews {
         val variant = variantFor(options, variants(style))
-        val views = RemoteViews(context.packageName, layoutFor(context, variant, style))
-        bind(context, views, variant, style)
+        val cw = cellWidthDp(options)
+        val ch = cellHeightDp(options)
+        val views = boundViews(
+            context, style, variant, artOverride,
+            if (cw > 0f && ch > 0f) cw to ch else null
+        )
+        // v3.2-bate6: Android 11 以下も、常駐 ViewFlipper なら同じ仕組みで
+        // フェードできる（以前は API 31 以上だけだった）。
+        if (WidgetPrefs.fadeEnabled(context)) {
+            val capW = if (cw > 0f) cw else variant.widthDp
+            val capH = if (ch > 0f) ch else variant.heightDp
+            val key = frameKey(style, capW, capH)
+            val fresh = WidgetTransition.capture(context, views, capW, capH)
+            if (fresh != null) {
+                if (fade) {
+                    val previous = WidgetTransition.frame(key)
+                    if (previous != null) {
+                        fadeCapture?.let {
+                            it.previous = previous
+                            it.fresh = fresh
+                            it.variant = variant
+                            it.widthDp = capW
+                            it.heightDp = capH
+                        }
+                    }
+                }
+                WidgetTransition.storeFrame(key, fresh)
+            }
+        }
         return views
     }
 
-    private fun variantFor(options: Bundle, list: List<Variant>): Variant {
+    /** ランチャーが報告した実際のセル幅（dp）。分からなければ 0。 */
+    private fun cellWidthDp(options: Bundle): Float =
+        maxOf(
+            options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0),
+            options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0)
+        ).toFloat()
+
+    /** ランチャーが報告した実際のセル高さ（dp）。分からなければ 0。 */
+    private fun cellHeightDp(options: Bundle): Float =
+        maxOf(
+            options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0),
+            options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
+        ).toFloat()
+
+    internal fun variantFor(options: Bundle, list: List<Variant>): Variant {
         val width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
         val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
         if (width <= 0 || height <= 0) return list[2]
@@ -1047,12 +1811,28 @@ object WidgetUpdater {
         context: Context,
         views: RemoteViews,
         variant: Variant,
-        style: Style
+        style: Style,
+        /** v3.2: ジャケ写の差し替え（プレビュー・テスト用）。 */
+        artOverride: Bitmap? = null,
+        /** v3.2-bate3: 実際のセル寸法（dp）。キャンバスのタップ位置補正に使う。 */
+        cell: Pair<Float, Float>? = null
     ) {
         val m3 = style == Style.M3
-        val art = NowPlaying.albumArt
-        // v3.1.3: 右上の「更新あり」ドットを出すか（保存値と今の版を比べる）。
-        val hasUpdate = UpdateState.hasUpdate(context)
+        val art = artOverride ?: NowPlaying.albumArt
+        // v3.2: 文字色（自動 / 白 / 黒）と歌詞。
+        val forcedInk = WidgetPrefs.forcedInk(context)
+        val twoRowsForLyrics = variant.heightDp >= 120f
+        // v3.2-bate14: M3 の歌詞は **現在の行（最大2行）だけ**。One UI 2×2 と
+        // 同じ見え方にそろえるため、前の行も次の行も使わない。
+        // v3.2: One UI の 2×3 / 2×4 も M3 と同じく **現在の行だけ** にする
+        // （v3.2-bate15 までは前・現在・次の3行を出していた）。
+        // [Lrc.window] の shown=1 は「前も次も返さない」の意味。
+        val lyricRows = if (m3) 2 else 1
+        val lyric = if (twoRowsForLyrics && WidgetPrefs.showLyrics(context)) {
+            LyricsRepository.currentWindow(context, lyricRows)
+        } else {
+            null
+        }
         val colorMode = WidgetPrefs.m3Color(context)
         val artShape = if (m3) WidgetPrefs.m3ArtShape(context) else M3Style.ART_CIRCLE
         val palette = if (m3) M3Style.palette(context, colorMode, art) else null
@@ -1067,7 +1847,7 @@ object WidgetUpdater {
         val artistText = NowPlaying.artist
         val lines = WidgetPrefs.titleLines(context)
         val requestedArtist = WidgetPrefs.showArtist(context) && artistText.isNotBlank()
-        val metrics = metrics(variant, m3, lines, container, requestedArtist)
+        val metrics = metrics(variant, m3, lines, container, requestedArtist, lyrics = lyric != null)
         val showArtist = metrics.showArtist
         // v3.1-beta5: ぼかし V1 / 2色グラデ / 円形（1×X）は、標準と同じ XML
         // レイアウトで背景だけ差し替える。
@@ -1078,14 +1858,15 @@ object WidgetUpdater {
         }
         // 面の色・文字色を決めるための入力（キャンバスを描かない標準でも使う）。
         val surfaceInputs = if (m3) canvasInputs(context, variant, design, palette!!,
-            title, artistText, showArtist, lines, m3Bg) else null
-        val m3Ink = surfaceInputs?.let { M3Canvas.inkColor(it) } ?: palette?.onSurface ?: INK_WHITE
+            title, artistText, showArtist, lines, m3Bg, art = art) else null
+        val m3Ink = forcedInk
+            ?: (surfaceInputs?.let { M3Canvas.inkColor(it) } ?: palette?.onSurface ?: INK_WHITE)
 
         // v3.1-beta1: ビットマップ描画のスタイルは、共通レイアウトに1枚の
         // キャンバスを貼って終わり（クリックは透明な当たり判定）。
         if (m3 && M3Design.isCanvas(design, !twoRows)) {
             bindCanvas(context, views, variant, design, palette!!, metrics, title, artistText,
-                showArtist, lines)
+                showArtist, lines, forcedInk, lyric, cell, art = art)
             return
         }
         // v2.1-beta5: M3 の面はウィジェットそのものなので、One UI の「背景の濃さ」
@@ -1098,11 +1879,35 @@ object WidgetUpdater {
 
         // v1.5 ガラス: One UI のベース色・フチ線・文字色。透明のときは面が
         // 無いのでガラスも描かず、白文字＋影のままにする。
+        val oneUiShape = if (m3) OneUiShape.STANDARD else WidgetPrefs.oneUiShape(context)
         val glass = if (m3) null else GlassStyle.surface(context, art)
         val glassOn = glass?.glass == true && alpha > 0        // v2.1-beta3.0.4: フラット（ガラス無し）でも面の色は塗るので、文字色は
         // 面の明るさで決める（白フラット＝濃い文字、黒フラット＝白文字）。
         val surfaceOn = glass != null && alpha > 0
-        val oneUiInk = if (surfaceOn) glass!!.onBase else INK_WHITE
+        // v3.2: 設定で「白 / 黒」を選んだら、自動判定より優先する。
+        val oneUiInk = forcedInk ?: if (surfaceOn) glass!!.onBase else INK_WHITE
+
+        // ================================================================
+        // v3.2-bate11: One UI の 2×2 だけ「純正寄り」デザイン（全面ジャケ写）。
+        // 他のサイズ（1×2〜1×4 / 2×3 / 2×4）と Material 3 は従来のまま。
+        //
+        // 幕（下のグラデーション）の色は、文字色の設定とガラスのトーンに合わせる:
+        //  - 自動  : ガラスの色が黒系なら黒い幕＋白文字、白系なら白い幕＋濃い文字
+        //  - 白    : 黒い幕＋白文字
+        //  - 黒    : 白い幕＋濃い文字
+        // ================================================================
+        val stock = !m3 && twoRows && variant.widthDp < 200f
+        // forcedInk は「実際の色」（Int?）。設定値（auto / white / black）と比べる。
+        val stockDarkScrim = when (WidgetPrefs.textInk(context)) {
+            WidgetPrefs.INK_BLACK -> false
+            WidgetPrefs.INK_WHITE -> true
+            else -> glass?.darkSurface ?: true
+        }
+        val stockInk = if (stockDarkScrim) INK_WHITE else STOCK_INK_DARK
+        val stockTint = if (stockDarkScrim) 0x000000 else 0xFFFFFF
+        // v3.2-bate12: 本人の「グラデもう少し強くても良い」を受けて、幕を一段濃くする
+        // （黒 230→242 / 白 217→232）。文字の可読性が上がり、上端は今までどおり溶ける。
+        val stockAlpha = if (stockDarkScrim) 0xF2 else 0xE8
 
         // v2.0 ジャケ写ぼかし: 背景の層そのものが写真になる（One UI だけ）。
         // M3 はカラーの仕組みが別なので、この選択でも M3 の面を描いたまま。
@@ -1110,7 +1915,7 @@ object WidgetUpdater {
         val albumBlurred = albumMode && alpha > 0
         // v3.1-beta4: ジャケ写ぼかしの上は、写真が明るいときだけ濃い文字にする
         // （明るくしたぶん、白文字が沈むジャケ写が出てきたため）。
-        var albumInk = INK_WHITE
+        var albumInk = forcedInk ?: INK_WHITE
 
         // 塗り・ガラスのビットマップは、レイアウトの外側余白を引いた「実寸」で描く。
         val surface = surfaceSize(variant.widthDp, variant.heightDp, variant.capsule, m3)
@@ -1121,18 +1926,44 @@ object WidgetUpdater {
         // は、いまは「ジャケ写ぼかし」の写真を敷くときだけ使う。写真をここに
         // 置くのは、ベース層に一度色フィルターが乗ると外せない（RemoteViews の
         // 制約）ため。M3 はどの選択でも自分の面（container + surface 色）を塗る。
-        if (albumMode) {
+        if (stock) {
+            // 全面ジャケ写が主役なので、背景は「ジャケ写が無いときの下地」だけ。
+            // ジャケ写ぼかしのレイヤーとガラス層は使わない（フチ線は1枚絵の中に描く）。
+            //
+            // v3.2-bate12: ジャケ写があるときは下地を **完全に透明** にする。
+            // 2×3 → 2×2 に縮めた直後、角丸の外側に白いカードが透けて四隅が
+            // 白く見えていた（実機動画 1000020902）。角の外側は壁紙が見えるべき。
+            views.setViewVisibility(R.id.widget_bg_gradient, View.GONE)
+            views.setViewVisibility(R.id.widget_bg_glass, View.GONE)
+            views.setImageViewResource(
+                R.id.widget_bg_image,
+                WidgetPrefs.bgDrawable(variant.capsule)
+            )
+            views.setInt(
+                R.id.widget_bg_image,
+                "setColorFilter",
+                WidgetPrefs.densityColor(
+                    glass?.base ?: context.getColor(R.color.widget_bg_base),
+                    densityPercent
+                )
+            )
+            views.setInt(R.id.widget_bg_image, "setImageAlpha", if (art != null) 0 else 255)
+        } else if (albumMode) {
             // 写真は2枚目の層に敷く。ベース層は色フィルターが残るので使わない。
             if (art != null) {
+                // v3.2: ぼかし具合（0〜100%、既定65%）を設定から。
                 val blurred = WidgetBackground.albumBlur(
                     surface.first,
                     surface.second,
-                    if (twoRows) 36f else null,
+                    if (twoRows) TWO_ROW_RADIUS_DP else null,
                     art,
-                    scrim = 0x12000000 or (WidgetPrefs.densityScrim(densityPercent) shl 24),
-                    saturation = saturation
+                    scrim = 0x0C000000 or (WidgetPrefs.densityScrim(densityPercent) shl 24),
+                    saturation = saturation,
+                    sourcePx = WidgetPrefs.blurSourcePx(WidgetPrefs.blurPercent(context)),
+                    radius = WidgetPrefs.blurRadius(WidgetPrefs.blurPercent(context)),
+                    shape = oneUiShape
                 )
-                if (WidgetBackground.averageLuminance(blurred) > 0.42f) {
+                if (forcedInk == null && WidgetBackground.averageLuminance(blurred) > 0.42f) {
                     albumInk = 0xFF1E1C22.toInt()
                 }
                 views.setViewVisibility(R.id.widget_bg_gradient, View.VISIBLE)
@@ -1154,9 +1985,14 @@ object WidgetUpdater {
             if (m3) {
                 if (m3Bg != M3Background.DYNAMIC && surfaceInputs != null) {
                     // v3.1-beta1: ぼかし / 2色 / 手動カラーは面をビットマップで描く。
+                    // v3.2-bate3: 内容が同じなら作り直さない（入力ハッシュでキャッシュ）。
+                    // 解像度も 2倍固定をやめ、長辺 520px に収める。
                     views.setImageViewBitmap(
                         R.id.widget_bg_image,
-                        M3Canvas.surfaceBitmap(context, surfaceInputs, 2f)
+                        M3Canvas.surfaceBitmapCached(
+                            context, surfaceInputs,
+                            M3Canvas.surfaceScale(variant.widthDp, variant.heightDp)
+                        )
                     )
                     views.setInt(R.id.widget_bg_image, "setImageAlpha", 255)
                 } else {
@@ -1169,11 +2005,23 @@ object WidgetUpdater {
                     views.setInt(R.id.widget_bg_image, "setColorFilter", palette!!.surface)
                 }
             } else {
-                views.setImageViewResource(
-                    R.id.widget_bg_image,
-                    WidgetPrefs.bgDrawable(variant.capsule)
-                )
-                // v1.5: 黒 / 白 / ジャケ写 のベース色を、白い形の drawable に乗せる。
+                if (oneUiShape == OneUiShape.STANDARD) {
+                    views.setImageViewResource(
+                        R.id.widget_bg_image,
+                        WidgetPrefs.bgDrawable(variant.capsule)
+                    )
+                } else {
+                    // v3.2-bate6: リーフ・しずく・まるは、角ごとに半径が違う白い面を
+                    // ビットマップで描き、drawable と同じように色を乗せる。
+                    val baseRadius = if (variant.capsule) null else TWO_ROW_RADIUS_DP
+                    views.setImageViewBitmap(
+                        R.id.widget_bg_image,
+                        WidgetBackground.oneUiSurface(
+                            surface.first, surface.second, baseRadius, oneUiShape
+                        )
+                    )
+                }
+                // v1.5: 黒 / 白 / ジャケ写 のベース色を、白い形に乗せる。
                 // v3.1-beta4: 濃さ 100% 超は色を沈めて濃くする。
                 views.setInt(
                     R.id.widget_bg_image,
@@ -1190,7 +2038,8 @@ object WidgetUpdater {
         // ガラス層（フチ線＋ツヤ）。ベースとは別の層なので、スライダーで
         // ベースを薄くしても縁は残り、ガラスらしく見える。
         // 質感「フラット」では描かない（塗りだけ）。
-        if (!m3) {
+        // v3.2-bate11: 純正寄り 2×2 は1枚絵の中にフチを描くので使わない。
+        if (!m3 && !stock) {
             if (albumBlurred || glassOn) {
                 views.setViewVisibility(R.id.widget_bg_glass, View.VISIBLE)
                 views.setImageViewBitmap(
@@ -1198,11 +2047,16 @@ object WidgetUpdater {
                     WidgetBackground.glass(
                         surface.first,
                         surface.second,
-                        if (twoRows) 36f else null,
+                        if (twoRows) TWO_ROW_RADIUS_DP else null,
                         if (albumMode) true else glass!!.darkSurface,
-                        WidgetPrefs.glassRim(context),
+                        // v3.2-bate8: フチ線は「ガラス」を選んでいるときだけ。
+                        // これまではジャケ写ぼかしの上に常にフチを描いていたため、
+                        // ガラス（フチON）→ フラットに切り替えてもフチが残って
+                        // 見えていた（正式版で報告のバグ）。
+                        oneUiRimEnabled(context),
                         // v2.1: ジャケ写ぼかしの上ではミルクを薄くして、写真の色を濁らせない。
-                        milk = if (albumMode) 0x0FFFFFFF else null
+                        milk = if (albumMode) 0x0FFFFFFF else null,
+                        shape = oneUiShape
                     )
                 )
                 views.setInt(R.id.widget_bg_glass, "setImageAlpha", 255)
@@ -1283,7 +2137,7 @@ object WidgetUpdater {
             // v1.5.1: 白文字には読みやすさのための影を、白ガラスの濃い文字には
             // 影を付けない。同じ大きさの TextView を2枚重ねて片方だけ出す
             // （TextView.setShadowLayer は RemoteViews から呼べないため）。
-            val ink = if (albumMode) albumInk else oneUiInk
+            val ink = if (stock) stockInk else if (albumMode) albumInk else oneUiInk
             val halo = ink == INK_WHITE
             views.setTextViewText(R.id.widget_title, title)
             views.setTextColor(R.id.widget_title, ink)
@@ -1331,15 +2185,58 @@ object WidgetUpdater {
             )
         }
 
+        // v3.2: 歌詞（2行以上のサイズだけ）。前の行・現在の行・次の行。
+        if (twoRows) {
+            bindLyrics(
+                views,
+                lyric,
+                if (m3) m3Ink else if (stock) stockInk else (if (albumMode) albumInk else oneUiInk),
+                variant,
+                stock,
+                // v3.2-bate14: M3 も One UI と同じ「次の歌詞は出さない」。
+                hideNext = m3
+            )
+        }
+
         if (art != null) {
-            // v2.1-beta3.0.4: 小さいウィジェットには小さいジャケ写だけを渡す。
-            // 6サイズ分の RemoteViews に 320px の板を6枚入れると 2MB を超え、
-            // ランチャーへの受け渡しが重くなる（大きな実機ほど顕著）。
-            val artDpForPixels = if (metrics.artDp > 0f) metrics.artDp
-            else if (m3) m3ArtDp(variant.widthDp, twoRows, container) else 62f
-            views.setImageViewBitmap(R.id.widget_art, shaped(art, artShape, artPixelSize(artDpForPixels)))
+            if (stock) {
+                // v3.2-bate11: 全面ジャケ写＋下グラデーションを1枚のビットマップに。
+                // 実際のセル寸法で描く（角丸は選んだシェイプ）。
+                val capW = cell?.first ?: variant.widthDp
+                val capH = cell?.second ?: variant.heightDp
+                views.setViewVisibility(R.id.widget_art, View.VISIBLE)
+                views.setImageViewBitmap(
+                    R.id.widget_art,
+                    WidgetBackground.stockHero(
+                        widthDp = capW,
+                        heightDp = capH,
+                        radiusDp = TWO_ROW_RADIUS_DP,
+                        shape = oneUiShape,
+                        art = art,
+                        saturation = saturation,
+                        tint = stockTint,
+                        tintAlpha = stockAlpha,
+                        rim = oneUiRimEnabled(context)
+                    )
+                )
+            } else {
+                // v2.1-beta3.0.4: 小さいウィジェットには小さいジャケ写だけを渡す。
+                // 6サイズ分の RemoteViews に 320px の板を6枚入れると 2MB を超え、
+                // ランチャーへの受け渡しが重くなる（大きな実機ほど顕著）。
+                val artDpForPixels = if (metrics.artDp > 0f) metrics.artDp
+                else if (m3) m3ArtDp(variant.widthDp, twoRows, container) else 62f
+                views.setImageViewBitmap(
+                    R.id.widget_art,
+                    shaped(art, artShape, artPixelSize(artDpForPixels))
+                )
+            }
         } else {
-            views.setImageViewResource(R.id.widget_art, M3Style.placeholder(artShape))
+            if (stock) {
+                // ジャケ写が無いときは全面の絵を隠し、下地の面をそのまま見せる。
+                views.setViewVisibility(R.id.widget_art, View.GONE)
+            } else {
+                views.setImageViewResource(R.id.widget_art, M3Style.placeholder(artShape))
+            }
         }
 
         val playing = NowPlaying.isPlaying
@@ -1361,6 +2258,19 @@ object WidgetUpdater {
             views.setImageViewResource(R.id.widget_next, R.drawable.ic_m3_next)
             views.setInt(R.id.widget_prev, "setColorFilter", m3Ink)
             views.setInt(R.id.widget_next, "setColorFilter", m3Ink)
+        } else if (stock) {
+            // v3.2-bate11: 純正寄り 2×2 は「白丸の中の ▶ / ⏸」と、その両側の白い
+            // ⏮ ⏭。■円の色は幕の明るさに合わせる（暗い幕なら白丸＋黒い記号）。
+            val circleFill = if (stockDarkScrim) 0xFFFFFFFF.toInt() else STOCK_INK_DARK
+            val glyph = if (stockDarkScrim) STOCK_INK_DARK else 0xFFFFFFFF.toInt()
+            views.setImageViewBitmap(
+                R.id.widget_play,
+                M3Fab.bitmap(context, M3Style.BUTTON_CIRCLE, circleFill, playIcon, glyph)
+            )
+            views.setImageViewResource(R.id.widget_prev, R.drawable.ic_previous)
+            views.setImageViewResource(R.id.widget_next, R.drawable.ic_next)
+            views.setInt(R.id.widget_prev, "setColorFilter", stockInk)
+            views.setInt(R.id.widget_next, "setColorFilter", stockInk)
         } else {
             views.setImageViewResource(
                 R.id.widget_play,
@@ -1386,16 +2296,126 @@ object WidgetUpdater {
             views.setOnClickPendingIntent(R.id.widget_root, open)
         }
 
-        // v3.1.3: 右上の「更新あり」ドット（案D・直径22dp）。
-        // 更新があるときだけ出し、タップでアプリの更新確認ダイアログを開く。
-        bindUpdateDot(context, views, hasUpdate)
-
         // v2.1-beta5: 曲の進み具合の極細バー（設定で ON/OFF）。
         bindProgress(
             context, views, m3, variant,
             palette = if (m3) palette else null,
-            ink = if (m3) m3Ink else (if (albumMode) INK_WHITE else oneUiInk)
+            ink = if (m3) m3Ink else if (stock) stockInk
+            else (if (albumMode) INK_WHITE else oneUiInk)
         )
+
+        // v3.1.3 移植: 新しい版があるときだけ、右上に赤いドット（直径22dp）。
+        // キャンバス系（円形・レコード）は M3Canvas が同じ位置に描く。
+        bindUpdateDot(context, views, hasUpdateNow(context))
+    }
+
+    /**
+     * v3.2: 歌詞の3行。現在の行だけ濃く・大きく、前後は薄く・小さく。
+     *
+     * 2行以上のサイズにだけ `widget_lyric_block` がある（1行のピルには入らない）。
+     * 歌詞が無いとき・OFF のときはブロックごと隠すので、レイアウトは変わらない。
+     */
+    private fun bindLyrics(
+        views: RemoteViews,
+        window: LyricWindow?,
+        ink: Int,
+        variant: Variant,
+        /** v3.2-bate11: 純正寄り 2×2 は文字を少し大きめにする。 */
+        stock: Boolean = false,
+        /** v3.2-bate14: 次の歌詞を出さない（M3 も One UI と同じ見え方にする）。 */
+        hideNext: Boolean = false
+    ) {
+        try {
+            if (window == null || window.isEmpty) {
+                views.setViewVisibility(R.id.widget_lyric_block, View.GONE)
+                return
+            }
+            views.setViewVisibility(R.id.widget_lyric_block, View.VISIBLE)
+            // v3.2-bate9: 現在行は1枚の TextView（ViewFlipper と切り替えアニメは廃止）。
+            //  色・太さ・行間・上下の余白は XML 側で整え、ここでは文字と色だけを入れる
+            //  （静止していても読みやすいバランスを崩さないため、大きさも固定）。
+            val otherInk = (ink and 0x00FFFFFF) or (0x8F shl 24)
+            val nowInk = (ink and 0x00FFFFFF) or (0xFF shl 24)
+            // v3.2-bate5: 現在の行は最大2行に折り返すので、狭い 2×2 では
+            // 1行あたりを少し小さくして、前・現在（2行）・次とボタンが
+            // 165dp のセルに収まるようにする。
+            // v3.2-bate15: ただし 2×2（One UI 純正寄り・M3）は次の歌詞を
+            // 出さないので、そのぶん現在行を大きくする（12.5sp）。
+            val (nowSp, otherSp) = lyricSizesFor(variant.widthDp, stock, hideNext)
+            views.setTextViewText(R.id.widget_lyric_prev, window.prev)
+            views.setTextViewText(R.id.widget_lyric_next, window.next)
+            views.setTextColor(R.id.widget_lyric_prev, otherInk)
+            views.setTextColor(R.id.widget_lyric_next, otherInk)
+            views.setTextViewTextSize(
+                R.id.widget_lyric_prev, android.util.TypedValue.COMPLEX_UNIT_SP, otherSp
+            )
+            views.setTextViewTextSize(
+                R.id.widget_lyric_next, android.util.TypedValue.COMPLEX_UNIT_SP, otherSp
+            )
+            bindLyricLine(views, R.id.widget_lyric_now, window.current, nowInk, nowSp)
+            views.setViewVisibility(
+                R.id.widget_lyric_prev,
+                if (window.prev.isBlank()) View.GONE else View.VISIBLE
+            )
+            // v3.2-bate12: One UI 2×2（純正寄り）は **現在行だけ** を見せる。
+            // 2行ぶんの高さを現在行に使い、次の歌詞は出さない（本人指定）。
+            // 他のサイズと Material 3 は今までどおり前・現在・次。
+            views.setViewVisibility(
+                R.id.widget_lyric_next,
+                if (stock || hideNext || window.next.isBlank()) View.GONE else View.VISIBLE
+            )
+        } catch (t: Throwable) {
+            // レイアウトに歌詞欄が無い（1行など）ときは何もしない。
+        }
+    }
+
+    /**
+     * v3.2-bate9: 歌詞の文字サイズ（現在行 / 前後の行）。
+     *
+     * 狭い 2×2 は、現在行が2行に折り返しても前・現在・次の3行が 46dp の枠に
+     * 収まる大きさにする。プレビューもこの値を使う（本番と同じ見た目にする）。
+     */
+    internal fun lyricSizes(widthDp: Float): Pair<Float, Float> =
+        if (widthDp < 215f) 9f to 7.5f else 12.5f to 9.5f
+
+    /**
+     * v3.2-bate15: 2×2 の現在行の文字サイズ（One UI 純正寄り / Material 3 共通）。
+     *
+     * どちらも次の歌詞を出さないため、2行ぶんの高さを現在行に使える。
+     * 狭い 2×2 でも 12.5sp の2行がレイアウトに収まる（M3 2×2 の XML も
+     * もともと 12.5sp で組んでいる）。
+     */
+    internal const val BIG_LYRIC_NOW_SP = 12.5f
+
+    /** v3.2-bate15: 2×2 の前の行の文字サイズ。 */
+    internal const val BIG_LYRIC_OTHER_SP = 9.5f
+
+    /**
+     * v3.2-bate15: 歌詞の文字サイズ（本番とプレビューで同じ計算）。
+     *
+     * [stock]（One UI 2×2 の純正寄り）と [hideNext]（M3 2×2・次の歌詞を
+     * 出さない）は、どちらも現在行だけを大きく見せるので同じサイズにする。
+     * それ以外は [lyricSizes]（幅で決まる従来の値）。
+     */
+    internal fun lyricSizesFor(
+        widthDp: Float,
+        stock: Boolean,
+        hideNext: Boolean
+    ): Pair<Float, Float> =
+        if (stock || hideNext) BIG_LYRIC_NOW_SP to BIG_LYRIC_OTHER_SP
+        else lyricSizes(widthDp)
+
+    /** 歌詞の1行ぶんの文字・色・大きさを入れる。 */
+    private fun bindLyricLine(
+        views: RemoteViews,
+        id: Int,
+        text: String,
+        ink: Int,
+        sp: Float
+    ) {
+        views.setTextViewText(id, text)
+        views.setTextColor(id, ink)
+        views.setTextViewTextSize(id, android.util.TypedValue.COMPLEX_UNIT_SP, sp)
     }
 
     /**
@@ -1411,10 +2431,27 @@ object WidgetUpdater {
         showArtist: Boolean,
         lines: Int,
         /** v3.1-beta5: スタイルが背景を固定しているときの上書き。 */
-        bgSource: String = WidgetPrefs.m3BgSource(context)
+        bgSource: String = WidgetPrefs.m3BgSource(context),
+        /** v3.2: 設定の文字色（白 / 黒）。null なら背景から自動。 */
+        inkOverride: Int? = WidgetPrefs.forcedInk(context),
+        lyric: LyricWindow? = null,
+        /**
+         * v3.2-bate4: ジャケ写の差し替え用。ジャケ写と背景を
+         * 混ぜた1枚に差し替える（null なら今のジャケ写）。
+         */
+        art: Bitmap? = NowPlaying.albumArt
     ): M3Canvas.Inputs {
         val twoRows = variant.heightDp >= 120f
         val resolved = M3Design.resolve(design, variant.widthDp, twoRows)
+        val window = lyric ?: if (twoRows && WidgetPrefs.showLyrics(context)) {
+            LyricsRepository.currentWindow(context, 3)
+        } else {
+            null
+        }
+        // v3.2-bate3: 歌詞を出すときはアーティスト名の行を譲る（XML レイアウトの
+        // metrics と同じ扱い）。これをしないと、円形の詰まった 2×2 で曲名・
+        // アーティスト名・歌詞が重なって歌詞の余白が残らない。
+        val artistForCanvas = showArtist && window == null
         return M3Canvas.Inputs(
             design = resolved,
             widthDp = variant.widthDp,
@@ -1426,14 +2463,16 @@ object WidgetUpdater {
             container = WidgetPrefs.m3Container(context),
             artShape = WidgetPrefs.m3ArtShape(context),
             buttonShape = WidgetPrefs.m3ButtonShape(context),
-            art = NowPlaying.albumArt,
+            art = art,
             title = title,
             artist = artist,
-            showArtist = showArtist,
+            showArtist = artistForCanvas,
             playing = NowPlaying.isPlaying,
             saturation = WidgetPrefs.saturationFactor(WidgetPrefs.bgSaturationPercent(context)),
-            // v3.1.3: ウィジェットとプレビューの両方で同じ判定を見る。
-            updateAvailable = UpdateState.hasUpdate(context)
+            inkOverride = inkOverride,
+            lyricNow = window?.current.orEmpty(),
+            lyricNext = window?.next.orEmpty(),
+            updateAvailable = hasUpdateNow(context)
         )
     }
 
@@ -1469,9 +2508,20 @@ object WidgetUpdater {
         title: String,
         artist: String,
         showArtist: Boolean,
-        lines: Int
+        lines: Int,
+        /** v3.2: 強制文字色（null = 自動）。 */
+        forcedInk: Int?,
+        /** v3.2: 歌詞（キャンバスでは現在の行を1行）。 */
+        lyric: LyricWindow?,
+        /** v3.2-bate3: 実際のセル寸法（dp）。fitCenter のレターボックスを補正する。 */
+        cell: Pair<Float, Float>? = null,
+        /** v3.2-bate4: 差し替えるジャケ写（null = 今の絵。プレビュー・テスト用）。 */
+        art: Bitmap? = NowPlaying.albumArt
     ) {
-        val inputs = canvasInputs(context, variant, design, palette, title, artist, showArtist, lines)
+        val inputs = canvasInputs(
+            context, variant, design, palette, title, artist, showArtist, lines,
+            inkOverride = forcedInk, lyric = lyric, art = art
+        )
         views.setImageViewBitmap(
             R.id.widget_canvas,
             M3Canvas.renderCached(
@@ -1480,48 +2530,45 @@ object WidgetUpdater {
         )
 
         val density = context.resources.displayMetrics.density
-        val wPx = (variant.widthDp * density).toInt()
-        val hPx = (variant.heightDp * density).toInt()
+        // v3.2-bate3: 実際のセルが設計サイズと違うと、fitCenter の絵は
+        // レターボックス（左右または上下の余白）の中に縮む。当たり判定を
+        // セル全体に張ると、見えているボタンより外側を押すことになる。
+        // 実際のセル寸法が分かるときは、絵の位置・倍率に合わせて切り抜く。
+        val cellW = cell?.first ?: variant.widthDp
+        val cellH = cell?.second ?: variant.heightDp
+        val wPx = (cellW * density).toInt()
+        val hPx = (cellH * density).toInt()
         val hits = M3Canvas.hits(inputs)
-        hits.forEach { hit ->
-            // v3.1.3: 4つ目は「更新あり」ドット（絵は M3Canvas が描いている）。
-            val wrapper: Int
-            val child: Int
-            val intent: PendingIntent?
-            when (hit.action) {
-                M3Canvas.ACTION_PREV -> {
-                    wrapper = R.id.widget_hit_wrap_prev
-                    child = R.id.widget_prev
-                    intent = actionIntent(context, ACTION_PREVIOUS, RC_PREVIOUS)
-                }
-                M3Canvas.ACTION_TOGGLE -> {
-                    wrapper = R.id.widget_hit_wrap_play
-                    child = R.id.widget_play
-                    intent = actionIntent(context, ACTION_TOGGLE, RC_TOGGLE)
-                }
-                M3Canvas.ACTION_NEXT -> {
-                    wrapper = R.id.widget_hit_wrap_next
-                    child = R.id.widget_next
-                    intent = actionIntent(context, ACTION_NEXT, RC_NEXT)
-                }
-                else -> {
-                    wrapper = R.id.widget_hit_wrap_update
-                    child = R.id.widget_update_hit
-                    intent = updateCheckIntent(context)
-                }
-            }
-            val left = (hit.left * density).toInt().coerceAtLeast(0)
-            val top = (hit.top * density).toInt().coerceAtLeast(0)
-            val right = (wPx - hit.right * density).toInt().coerceAtLeast(0)
-            val bottom = (hPx - hit.bottom * density).toInt().coerceAtLeast(0)
-            views.setViewPadding(wrapper, left, top, right, bottom)
-            intent?.let { views.setOnClickPendingIntent(child, it) }
-        }
-        // 更新が無いときは、ドットの当たり判定も出さない（layout の既定は GONE）。
-        views.setViewVisibility(
-            R.id.widget_hit_wrap_update,
-            if (inputs.updateAvailable) View.VISIBLE else View.GONE
+        val wrappers = intArrayOf(
+            R.id.widget_hit_wrap_prev, R.id.widget_hit_wrap_play,
+            R.id.widget_hit_wrap_next, R.id.widget_hit_wrap_update
         )
+        val children = intArrayOf(
+            R.id.widget_prev, R.id.widget_play, R.id.widget_next, R.id.widget_update_dot_hit
+        )
+        val actions = arrayOf(ACTION_PREVIOUS, ACTION_TOGGLE, ACTION_NEXT)
+        val requestCodes = intArrayOf(RC_PREVIOUS, RC_TOGGLE, RC_NEXT, RC_UPDATE)
+        hits.forEachIndexed { index, hit ->
+            val rect = M3Canvas.hitInsetsDp(
+                hit, variant.widthDp, variant.heightDp, cellW, cellH
+            )
+            val left = (rect[0] * density).toInt().coerceAtLeast(0)
+            val top = (rect[1] * density).toInt().coerceAtLeast(0)
+            val right = (rect[2] * density).toInt().coerceAtLeast(0)
+            val bottom = (rect[3] * density).toInt().coerceAtLeast(0)
+            views.setViewVisibility(wrappers[index], View.VISIBLE)
+            views.setViewPadding(wrappers[index], left, top, right, bottom)
+            val pending = if (hit.action == M3Canvas.ACTION_UPDATE) {
+                updateCheckIntent(context)
+            } else {
+                actionIntent(context, actions[index], requestCodes[index])
+            }
+            pending?.let { views.setOnClickPendingIntent(children[index], it) }
+        }
+        // 更新が無いときは、ドットの当たり判定も隠す（透明でも押せてしまうため）。
+        if (hits.none { it.action == M3Canvas.ACTION_UPDATE }) {
+            views.setViewVisibility(R.id.widget_hit_wrap_update, View.GONE)
+        }
 
         openIntent(context)?.let { open ->
             views.setOnClickPendingIntent(R.id.widget_canvas, open)
@@ -1641,24 +2688,108 @@ object WidgetUpdater {
     }
 
     /**
-     * v3.1-beta1: 再生中の1秒更新。ウィジェット全体ではなく、進み具合のバー
-     * （widget_progress）だけを partiallyUpdateAppWidget で差し替える。
+     * v3.1-beta1: 再生中の定期更新。ウィジェット全体ではなく、進み具合のバー
+     * （widget_progress）と歌詞（widget_lyric_*）だけを partiallyUpdateAppWidget
+     * で差し替える。
+     *
+     * v3.2-bate2: 歌詞は 0.25 秒ごとに見ているが、**行が変わったときだけ**
+     * 描き直す（[lyricChanged]）。バーは従来どおり 1秒おき。
      */
-    fun updateProgressOnly(context: Context) {
-        if (!WidgetPrefs.showProgress(context)) return
-        // v3.1.4: 強制アップデート中の案内カードにはバーが無い。部分更新もしない。
-        if (try { UpdateState.forced(context) } catch (t: Throwable) { null } != null) return
+    fun updateProgressOnly(context: Context, lyricChanged: Boolean = false) {
+        if (!WidgetPrefs.showProgress(context) && !WidgetPrefs.showLyrics(context)) return
         val app = context.applicationContext
-        val manager = AppWidgetManager.getInstance(app) ?: return
-        updateProgressProvider(app, manager, MusicWidgetProvider::class.java, Style.ONE_UI)
-        updateProgressProvider(app, manager, MaterialMusicWidgetProvider::class.java, Style.M3)
+        // v3.2-bate12: 合成フレームの列の最中は 1秒ティック（バー・歌詞）を
+        // 送らない。途中で別の RemoteViews を送ると、フレーム列が途切れて
+        // 「パッと切り替わる」ように見える。終わってから1回だけ送り直す。
+        if (WidgetTransition.isFadeActive()) {
+            if (lyricChanged) pendingLyric.set(true)
+            if (fadeProgressPending.compareAndSet(false, true)) retryLyricsAfterFade(app)
+            return
+        }
+        // v3.2-bate11: 歌詞の行が変わったことを、実行待ちの間に落とさない。
+        if (lyricChanged) pendingLyric.set(true)
+        // すでに1件待っていれば、それは最新の状態を読むので追加しない
+        // （0.25秒ごとのティッカーでキューが溜まらないように）。
+        if (!progressQueued.compareAndSet(false, true)) return
+        updateExecutor.execute {
+            // 先にフラグを戻す。実行中に新しい行が来たら、それは次のジョブが
+            // 受ける（単一ワーカーなので順番は崩れない）。
+            progressQueued.set(false)
+            val wantsLyrics = pendingLyric.getAndSet(false)
+            try {
+                synchronized(pushLock) {
+                    val manager = AppWidgetManager.getInstance(app) ?: return@execute
+                    updateProgressProvider(
+                        app, manager, MusicWidgetProvider::class.java, Style.ONE_UI, wantsLyrics
+                    )
+                    updateProgressProvider(
+                        app, manager, MaterialMusicWidgetProvider::class.java, Style.M3, wantsLyrics
+                    )
+                }
+            } catch (ignored: Throwable) {
+                // 次のティックで追いつく。
+            }
+        }
+    }
+
+    // v3.2-bate4: 純粋な JVM テスト（Looper の無い環境）でも WidgetUpdater を
+    // 初期化できるよう、Handler は必要になったときだけ作る。
+    private val lyricRetryHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var lyricRetryToken = 0
+
+    /** v3.2-bate12: フレーム列の後に1回だけ送り直すためのフラグ（連鎖を1本にする）。 */
+    private val fadeProgressPending = AtomicBoolean(false)
+
+    /**
+     * v3.2-bate4: 標準フェードの最中に歌詞の行が変わったときの送り直し。
+     *
+     * フェード中にウィジェット全体（サイズ別 map）を送ると、枠（ViewFlipper）が
+     * GONE に戻ってアニメが途中で切れてしまう。フェードのアニメが終わるころに
+     * 1回だけ送り直す。連続で曲が変わったときは、最後の1回だけが生き残る。
+     */
+    private fun retryLyricsAfterFade(context: Context) {
+        val app = context.applicationContext
+        lyricRetryToken++
+        val token = lyricRetryToken
+        var attempt = 0
+        // v3.2-bate11: フェードが終わったら必ず1回は送る。以前は1回見て
+        // まだフェード中なら諦めていたため、行の変化が抜けることがあった。
+        fun schedule() {
+            lyricRetryHandler.postDelayed({
+                if (token != lyricRetryToken) return@postDelayed
+                if (WidgetTransition.isFadeActive()) {
+                    attempt++
+                    if (attempt < 8) {
+                        schedule()
+                    } else {
+                        // v3.2-bate14: 以前はここで fadeProgressPending を戻し忘れて
+                        // いた。一度タイムアウトすると「送り直し待ち」のフラグが
+                        // 立ったままになり、以後 compareAndSet(false, true) が
+                        // 通らない＝フェード後の歌詞の送り直しが二度と走らない
+                        // （時間が経つと歌詞が止まる、の原因のひとつ）。
+                        pendingLyric.set(true)
+                        fadeProgressPending.set(false)
+                    }
+                    return@postDelayed
+                }
+                try {
+                    fadeProgressPending.set(false)
+                    updateProgressOnly(app, lyricChanged = true)
+                } catch (ignored: Throwable) {
+                    fadeProgressPending.set(false)
+                }
+            }, if (attempt == 0) WidgetTransition.fadeSettleDelayMs(context) + 120L else 150L)
+        }
+        schedule()
     }
 
     private fun updateProgressProvider(
         context: Context,
         manager: AppWidgetManager,
         provider: Class<*>,
-        style: Style
+        style: Style,
+        /** v3.2-bate2: 歌詞の行が変わったとき true（歌詞を描き直す）。 */
+        lyricChanged: Boolean = false
     ) {
         val ids = try {
             manager.getAppWidgetIds(ComponentName(context, provider))
@@ -1667,7 +2798,10 @@ object WidgetUpdater {
         }
         if (ids.isEmpty()) return
         val fraction = NowPlaying.progressFraction()
-        if (fraction < 0f) return
+        val barOn = WidgetPrefs.showProgress(context)
+        val lyricsOn = WidgetPrefs.showLyrics(context)
+        // v3.2: 歌詞だけを更新したいときは、長さが分からなくても続ける。
+        if (fraction < 0f && !lyricsOn) return
         // いま置かれているウィジェットの実寸（dp）からバーの幅を出す。
         val m3 = style == Style.M3
         for (id in ids) {
@@ -1681,6 +2815,42 @@ object WidgetUpdater {
             widthDp = widthDp.coerceIn(120f, 480f)
             // 実際に置かれているサイズの寸法で文字色を出す（スタイルによって面の色が違う）。
             val variant = variantFor(options, variants(style))
+            // v3.2-bate9: 歌詞の行が変わったときは、**いま出ているレイアウトに
+            // 歌詞の id だけの部分更新**を送る。
+            //
+            // bate4〜bate8 は、本番と同じサイズ別 map（`updateAppWidget`）で
+            // 組み直して送っていた。ところが全体更新はホーム側で View ツリーを
+            // 作り直すため、数秒ごとの歌詞更新のたびに背景（fitXY のぼかし画像）と
+            // ボタンが一瞬だけ初期状態で描かれ、「背景がズレて縮む・崩れる」ように
+            // 見えていた（実機動画2の4段目5コマ目）。部分更新なら今の木に文字だけを
+            // 入れるので、背景もボタンも1pxも動かない。
+            if (lyricChanged && lyricsOn && variant.heightDp >= 120f) {
+                // 標準フェードの最中に全体を送ると、枠（ViewFlipper）が
+                // 消えてアニメが途切れる。終わってからもう一度送る。
+                if (WidgetTransition.isFadeActive()) {
+                    retryLyricsAfterFade(context)
+                    continue
+                }
+                // v3.2-bate10: bate4〜bate8 で確実に動いていた **サイズ別 map の
+                // `updateAppWidget`** に戻した。
+                //
+                // bate9 は、背景が一瞬ズレて縮んで見えるのを避けるため
+                // `partiallyUpdateAppWidget`（歌詞の id だけの部分更新）にしたが、
+                // One UI Home の Responsive ウィジェットが単一レイアウトの部分更新を
+                // 弾き、実機で歌詞がまったく動かなくなった。本番と同じ形（サイズ別
+                // map・歌詞用の縮小寸法）で送れば One UI でも確実に届く。
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try {
+                        manager.updateAppWidget(
+                            id,
+                            lyricUpdateViews(context, style, options)
+                        )
+                    } catch (e: Exception) {
+                        // 次の行の更新で追いつく。
+                    }
+                    continue
+                }
+            }
             // v3.1-beta5: 部分更新でも、本番と同じレイアウトの widget_progress を触る。
             val views = RemoteViews(context.packageName, layoutFor(context, variant, style))
             val palette = if (m3) M3Style.palette(context, WidgetPrefs.m3Color(context), NowPlaying.albumArt) else null
@@ -1690,19 +2860,47 @@ object WidgetUpdater {
                 design = M3Design.resolve(
                     WidgetPrefs.m3Design(context), variant.widthDp, variant.heightDp >= 120f
                 )
-                if (variant.heightDp >= 120f && design == M3Design.CIRCLE_ART) {
-                    // v3.1: 円形 2 はリングだけを毎秒差し替える。
-                    val ringInputs = canvasInputs(
-                        context, variant, design, palette!!,
-                        NowPlaying.title, NowPlaying.artist, WidgetPrefs.showArtist(context),
-                        WidgetPrefs.titleLines(context),
-                        M3Design.forcedBackground(design, false) ?: WidgetPrefs.m3BgSource(context)
-                    )
-                    views.setViewVisibility(R.id.widget_progress, View.VISIBLE)
-                    views.setImageViewBitmap(
-                        R.id.widget_progress,
-                        M3Canvas.progressRing(ringInputs, fraction, ringScale(context, variant))
-                    )
+                // v3.2-bate3: 円形 1・円形 2・レコードはどれも1枚絵の中に歌詞を
+                // 描いている。bate2 は CIRCLE / VINYL を `continue` で飛ばして
+                // いたため、0.25 秒ティッカーの歌詞更新がこの2スタイルに
+                // まったく届かず「歌詞が出ない・行が進まない」状態だった。
+                // 3つとも同じ「行が変わったら1枚絵を描き直す」経路にまとめる。
+                if (variant.heightDp >= 120f && M3Design.isCanvas(design, false)) {
+                    val title = NowPlaying.title.ifBlank {
+                        context.getString(R.string.widget_idle_title)
+                    }
+                    val artist = NowPlaying.artist
+                    val lines = WidgetPrefs.titleLines(context)
+                    val showArtist = WidgetPrefs.showArtist(context) && artist.isNotBlank()
+                    val cell = canvasCell(options)
+                    if (lyricChanged && lyricsOn) {
+                        bindCanvas(
+                            context, views, variant, design, palette!!,
+                            metrics(
+                                variant, true, lines, WidgetPrefs.m3Container(context),
+                                showArtist, lyrics = true
+                            ),
+                            title, artist, showArtist, lines,
+                            WidgetPrefs.forcedInk(context), null, cell
+                        )
+                    } else if (barOn && fraction >= 0f && design == M3Design.CIRCLE_ART) {
+                        // 円形 2 だけは、歌詞が変わらない1秒ごとの更新では
+                        // 外周リングの1枚だけを差し替える（軽い）。
+                        val ringInputs = canvasInputs(
+                            context, variant, design, palette!!,
+                            title, artist, showArtist, lines,
+                            M3Design.forcedBackground(design, false) ?: WidgetPrefs.m3BgSource(context)
+                        )
+                        views.setViewVisibility(R.id.widget_progress, View.VISIBLE)
+                        views.setImageViewBitmap(
+                            R.id.widget_progress,
+                            M3Canvas.progressRing(ringInputs, fraction, ringScale(context, variant))
+                        )
+                    } else if (!lyricChanged) {
+                        // 円形 1 / レコードは底辺バーもリングも無い。曲が同じ間は
+                        // 何も送らない（無駄な部分更新でチラつかせない）。
+                        continue
+                    }
                     try {
                         manager.partiallyUpdateAppWidget(id, views)
                     } catch (e: Exception) {
@@ -1710,9 +2908,6 @@ object WidgetUpdater {
                     }
                     continue
                 }
-                if (variant.heightDp >= 120f &&
-                    (design == M3Design.CIRCLE || design == M3Design.VINYL)
-                ) continue
             }
             val ink = if (m3) {
                 M3Canvas.inkColor(
@@ -1727,8 +2922,9 @@ object WidgetUpdater {
             } else {
                 INK_WHITE
             }
-            views.setViewVisibility(R.id.widget_progress, View.VISIBLE)
-            views.setImageViewBitmap(
+            if (barOn && fraction >= 0f) {
+                views.setViewVisibility(R.id.widget_progress, View.VISIBLE)
+                views.setImageViewBitmap(
                 R.id.widget_progress,
                 progressStrip(
                     widthDp = widthDp,
@@ -1739,7 +2935,22 @@ object WidgetUpdater {
                     scale = progressScale(context),
                     insetDp = progressInsetDp(containerRadiusDp(context, variant, m3))
                 )
-            )
+                )
+            }
+            // v3.2: 歌詞も現在の行だけ差し替える（曲名・背景は触らない）。
+            // v3.2-bate2: 0.25 秒ごとに呼ばれるが、行が変わったときだけ描く
+            // （バーのための1秒更新で歌詞を描き直さない）。
+            if (lyricChanged && variant.heightDp >= 120f && lyricsOn) {
+                val rows = if (m3) 2 else 1
+                bindLyrics(
+                    views,
+                    LyricsRepository.currentWindow(context, rows),
+                    WidgetPrefs.forcedInk(context) ?: ink,
+                    variant,
+                    stock = !m3 && variant.widthDp < 200f,
+                    hideNext = m3
+                )
+            }
             try {
                 manager.partiallyUpdateAppWidget(id, views)
             } catch (e: Exception) {
@@ -1748,10 +2959,17 @@ object WidgetUpdater {
         }
     }
 
+    /** v3.2-bate3: 実際のセル寸法（分かるときだけ）。キャンバスの当たり判定補正用。 */
+    private fun canvasCell(options: Bundle): Pair<Float, Float>? {
+        val w = cellWidthDp(options)
+        val h = cellHeightDp(options)
+        return if (w > 0f && h > 0f) w to h else null
+    }
+
     /** そのウィジェットの枠の角丸（dp）。M3 は設定の枠、One UI はカプセル/カード。 */
     internal fun containerRadiusDp(context: Context, variant: Variant, m3: Boolean): Float {
         val twoRows = variant.heightDp >= 120f
-        if (!m3) return if (variant.capsule) variant.heightDp / 2f else 36f
+        if (!m3) return if (variant.capsule) variant.heightDp / 2f else TWO_ROW_RADIUS_DP
         return when (WidgetPrefs.m3Container(context)) {
             M3Style.CONTAINER_PILL -> if (twoRows) 44f else variant.heightDp / 2f
             M3Style.CONTAINER_SQUARE -> 12f
@@ -1759,33 +2977,26 @@ object WidgetUpdater {
         }
     }
 
-    private fun actionIntent(context: Context, action: String, requestCode: Int): PendingIntent {
-        val intent = Intent(context, MediaActionReceiver::class.java).setAction(action)
-        return PendingIntent.getBroadcast(
-            context,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
     /**
-     * v3.1.3: 「更新あり」ドットをタップしたときに開く、アプリの更新確認ダイアログ。
+     * v3.2-bate8: One UI のフチ線を描くか。
      *
-     * リリースページを直接ブラウザで開いてもよいが、アプリ側のダイアログなら
-     * 新しい版の内容（リリースノート）と「GitHub を開く」がその場で読める。
-     * アプリは起動時に自分で最新版を見に行くので、開いた数秒後には内容が揃う。
+     * 「質感 = ガラス」かつ「フチ線 ON」のときだけ true。フラットに切り替えたら
+     * フチ線の設定値（既定 ON）が残っていても描かない。ジャケ写ぼかしの背景は
+     * 写真の上にガラス層を重ねるので、そこでもこの判定を通す（フチが残るバグ）。
      */
-    private fun updateCheckIntent(context: Context): PendingIntent? {
-        val intent = Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra(MainActivity.EXTRA_OPEN_UPDATE, true)
-        return activityIntent(context, intent, RC_UPDATE)
+    internal fun oneUiRimEnabled(context: Context): Boolean =
+        WidgetPrefs.oneUiTexture(context) == GlassStyle.TEXTURE_GLASS &&
+            WidgetPrefs.glassRim(context)
+
+    /** v3.1.3 移植: いま新しい版があるか（保存値と今の版を比べる）。失敗しても落とさない。 */
+    private fun hasUpdateNow(context: Context): Boolean = try {
+        UpdateState.hasUpdate(context)
+    } catch (t: Throwable) {
+        false
     }
 
     /**
-     * v3.1.3: 右上の「更新あり」ドット（案D・直径22dp）。
-     * 更新が無いときは GONE（タップも受け取らない）。
+     * v3.1.3 移植: 右上の「更新あり」ドット。更新が無いときは GONE（タップも受けない）。
      */
     private fun bindUpdateDot(context: Context, views: RemoteViews, visible: Boolean) {
         views.setViewVisibility(
@@ -1796,6 +3007,28 @@ object WidgetUpdater {
         updateCheckIntent(context)?.let {
             views.setOnClickPendingIntent(R.id.widget_update_dot, it)
         }
+    }
+
+    /**
+     * v3.1.3 移植: 更新ドットをタップしたときに開く、アプリの更新確認ダイアログ。
+     * リリースページを直接ブラウザで開いてもよいが、アプリ側なら新しい版の内容と
+     * 「GitHub を開く」がその場で読める。
+     */
+    private fun updateCheckIntent(context: Context): PendingIntent? {
+        val intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(MainActivity.EXTRA_OPEN_UPDATE, true)
+        return activityIntent(context, intent, RC_UPDATE)
+    }
+
+    private fun actionIntent(context: Context, action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(context, MediaActionReceiver::class.java).setAction(action)
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     /**
@@ -1844,6 +3077,7 @@ object WidgetUpdater {
      * Center-crops the cover into the shape the user picked: a circle for One UI,
      * and 丸 / 角丸 / スクエア / スカラップ for Material 3.
      */
+    @Synchronized
     internal fun shaped(source: Bitmap, shape: String, px: Int = ART_SIZE_PX): Bitmap {
         val size = px.coerceIn(96, ART_SIZE_PX)
         if (cachedArt != null && cachedSource === source && cachedShape == shape && cachedPx == size) {

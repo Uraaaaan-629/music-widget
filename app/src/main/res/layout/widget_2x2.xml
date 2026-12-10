@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 2x2 : 角丸カード（2行）。
-     v1.5.1: 左右 4dp の余白でカードを少しだけ細く（1行のピルと呼吸をそろえる）。
-     文字は影なし／影ありの2枚を重ね、WidgetUpdater がガラスに合わせて片方だけ出す。 -->
+<!-- 2×2（v3.2-bate6・本人の最終確定デザイン）:
+     上段左に大きな角丸スクエアのジャケ写、上段右に縦並びの ⏮ ▶ ⏭。
+     下段に左寄せの曲名（最大2行）＋アーティスト名。歌詞 ON のときは
+     widget_2x2_lyrics.xml（ジャケ写 88dp＋2行固定の歌詞）に切り替わる。
+     再生バーは底辺ギリギリ。 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@android:color/transparent">
 
     <ImageView
         android:id="@+id/widget_bg_image"
@@ -38,17 +41,67 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:gravity="center"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="8dp">
+        android:gravity="center_vertical"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="7dp"
+        android:paddingBottom="7dp">
 
-        <ImageView
-            android:id="@+id/widget_art"
-            android:layout_width="80dp"
-            android:layout_height="80dp"
-            android:layout_gravity="center_horizontal"
-            android:scaleType="fitCenter"
-            android:contentDescription="@string/cd_album_art" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <ImageView
+                android:id="@+id/widget_art"
+                android:layout_width="104dp"
+                android:layout_height="104dp"
+                android:layout_gravity="center_vertical"
+                android:scaleType="fitCenter"
+                android:contentDescription="@string/cd_album_art" />
+
+            <LinearLayout
+                android:id="@+id/widget_controls"
+                android:layout_width="48dp"
+                android:layout_height="104dp"
+                android:layout_marginStart="8dp"
+                android:orientation="vertical"
+                android:gravity="center">
+
+                <ImageView
+                    android:id="@+id/widget_prev"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:padding="4dp"
+                    android:background="@drawable/control_ripple"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_previous"
+                    android:contentDescription="@string/cd_previous" />
+
+                <ImageView
+                    android:id="@+id/widget_play"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="4dp"
+                    android:padding="3dp"
+                    android:background="@drawable/control_ripple"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_play"
+                    android:contentDescription="@string/cd_toggle" />
+
+                <ImageView
+                    android:id="@+id/widget_next"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_marginTop="4dp"
+                    android:padding="4dp"
+                    android:background="@drawable/control_ripple"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_next"
+                    android:contentDescription="@string/cd_next" />
+            </LinearLayout>
+        </LinearLayout>
 
         <FrameLayout
             android:layout_width="match_parent"
@@ -60,10 +113,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"
-                android:gravity="center_horizontal"
-                android:textSize="17.5sp"
+                android:gravity="start"
+                android:textSize="15sp"
                 android:textColor="@color/widget_text"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:ellipsize="end"
                 android:includeFontPadding="false" />
 
@@ -72,10 +125,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"
-                android:gravity="center_horizontal"
-                android:textSize="17.5sp"
+                android:gravity="start"
+                android:textSize="15sp"
                 android:textColor="@color/widget_text"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:ellipsize="end"
                 android:includeFontPadding="false"
                 android:shadowColor="#8C000000"
@@ -83,104 +136,137 @@
                 android:shadowDy="1"
                 android:shadowRadius="4" />
         </FrameLayout>
-            <TextView
-                android:id="@+id/widget_artist"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
-                android:ellipsize="end"
-                android:fontFamily="sans-serif"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="@color/widget_text"
-                android:textSize="10sp"
-                android:visibility="gone"
-                android:gravity="center_horizontal" />
-            <TextView
-                android:id="@+id/widget_artist_halo"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
-                android:ellipsize="end"
-                android:fontFamily="sans-serif"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:shadowColor="#8C000000"
-                android:shadowDx="0"
-                android:shadowDy="1"
-                android:shadowRadius="3"
-                android:textColor="@color/widget_text"
-                android:textSize="10sp"
-                android:visibility="gone"
-                android:gravity="center_horizontal" />
 
-        <LinearLayout
-            android:id="@+id/widget_controls"
+        <TextView
+            android:id="@+id/widget_artist"
             android:layout_width="match_parent"
-            android:layout_height="38dp"
-            android:layout_marginTop="2dp"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="@color/widget_text"
+            android:textSize="11sp"
+            android:visibility="gone"
+            android:gravity="start" />
 
-            <ImageView
-                android:id="@+id/widget_prev"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:padding="6dp"
-                android:background="@drawable/control_ripple"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_previous"
-                android:contentDescription="@string/cd_previous" />
-
-            <ImageView
-                android:id="@+id/widget_play"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:padding="2dp"
-                android:background="@drawable/control_ripple"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_play"
-                android:contentDescription="@string/cd_toggle" />
-
-            <ImageView
-                android:id="@+id/widget_next"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:padding="6dp"
-                android:background="@drawable/control_ripple"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_next"
-                android:contentDescription="@string/cd_next" />
-        </LinearLayout>
+        <TextView
+            android:id="@+id/widget_artist_halo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:shadowColor="#8C000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="3"
+            android:textColor="@color/widget_text"
+            android:textSize="11sp"
+            android:visibility="gone"
+            android:gravity="start" />
     </LinearLayout>
 
-    <!-- v3.1-beta7: 曲の進み具合の極細バー（設定で ON/OFF、ビットマップを差し込む）。
-         ウィジェットの底面ギリギリに置く（本人指定）。 -->
+    <!-- 再生バー: 底辺ギリギリ。 -->
     <ImageView
         android:id="@+id/widget_progress"
         android:layout_width="match_parent"
-        android:layout_height="2dp"
+        android:layout_height="3dp"
         android:layout_gravity="bottom"
-        android:layout_marginHorizontal="20dp"
-        android:layout_marginBottom="2dp"
+        android:layout_marginHorizontal="12dp"
+        android:layout_marginBottom="0dp"
         android:scaleType="fitXY"
         android:visibility="gone"
         android:contentDescription="@null" />
 
-    <!-- v3.1.3: 更新ありの赤いドット（案D・直径 約22dp）。更新があるときだけ
-         WidgetUpdater が VISIBLE にして、タップで更新の確認ダイアログを開く。 -->
+    <!-- v3.1.3 移植: 更新ありの赤ドット。 -->
     <ImageView
         android:id="@+id/widget_update_dot"
         android:layout_width="22dp"
         android:layout_height="22dp"
         android:layout_gravity="top|end"
-        android:layout_marginTop="2dp"
-        android:layout_marginEnd="2dp"
-        android:contentDescription="@string/cd_update"
-        android:scaleType="fitXY"
+        android:layout_marginTop="5dp"
+        android:layout_marginEnd="5dp"
+        android:clickable="true"
+        android:focusable="false"
+        android:scaleType="fitCenter"
         android:src="@drawable/widget_update_dot"
-        android:visibility="gone" />
+        android:visibility="gone"
+        android:contentDescription="@null" />
+
+    <!-- v3.2-bate6: フェード切り替え用の常駐 ViewFlipper。 -->
+    <ViewFlipper
+        android:id="@+id/widget_flipper_040"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:autoStart="false"
+        android:inAnimation="@anim/widget_fade_in_040"
+        android:outAnimation="@anim/widget_fade_out_040"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_flipper_040_a"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+
+        <ImageView
+            android:id="@+id/widget_flipper_040_b"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+    </ViewFlipper>
+
+    <ViewFlipper
+        android:id="@+id/widget_flipper_070"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:autoStart="false"
+        android:inAnimation="@anim/widget_fade_in_070"
+        android:outAnimation="@anim/widget_fade_out_070"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_flipper_070_a"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+
+        <ImageView
+            android:id="@+id/widget_flipper_070_b"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+    </ViewFlipper>
+
+    <ViewFlipper
+        android:id="@+id/widget_flipper_100"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:autoStart="false"
+        android:inAnimation="@anim/widget_fade_in_100"
+        android:outAnimation="@anim/widget_fade_out_100"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_flipper_100_a"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+
+        <ImageView
+            android:id="@+id/widget_flipper_100_b"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+    </ViewFlipper>
 </FrameLayout>

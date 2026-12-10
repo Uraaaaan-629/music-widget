@@ -64,6 +64,23 @@
 
     <!-- v3.1: 外周の進捗リング。セル全体の透明な1枚を毎秒差し替える。
          タップは受けない（clickable なし → 下の当たり判定へ抜ける）。 -->
+    <!-- v3.1.3 移植: 更新ありドットの当たり判定（透明）。 -->
+    <FrameLayout
+        android:id="@+id/widget_hit_wrap_update"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_update_dot_hit"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="top|start"
+            android:clickable="true"
+            android:focusable="false"
+            android:contentDescription="@null" />
+    </FrameLayout>
+
     <ImageView
         android:id="@+id/widget_progress"
         android:layout_width="match_parent"
@@ -73,20 +90,83 @@
         android:visibility="gone"
         android:contentDescription="@null" />
 
-    <!-- v3.1.3: 「更新あり」ドットのタップ範囲。絵（赤い丸）は M3Canvas が
-         1枚に描くので、ここは透明な当たり判定だけ。padding は WidgetUpdater が
-         ドットの位置に合わせて実行時に入れる（更新が無いときは GONE）。 -->
-    <FrameLayout
-        android:id="@+id/widget_hit_wrap_update"
+    <!-- v3.2-bate6: フェード切り替え用の常駐 ViewFlipper（0.4 / 0.7 / 1.0 秒）。
+         レイアウトが inflate された時点で必ず1枚目（前の絵）が表示されるので、
+         RemoteViews の setDisplayedChild で2枚目（新しい絵）へ動かすだけで
+         alpha＋scale のフェードが確実に走る（v3.2-bate5 の addView 方式は、
+         新しい ViewFlipper が一度も描かれないまま切り替わり、フェードが
+         飛んでいた）。使う1つだけ VISIBLE、他は GONE。 -->
+    <ViewFlipper
+        android:id="@+id/widget_flipper_040"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:autoStart="false"
+        android:inAnimation="@anim/widget_fade_in_040"
+        android:outAnimation="@anim/widget_fade_out_040"
         android:visibility="gone">
 
         <ImageView
-            android:id="@+id/widget_update_hit"
+            android:id="@+id/widget_flipper_040_a"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_gravity="top|start"
-            android:contentDescription="@string/cd_update" />
-    </FrameLayout>
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+
+        <ImageView
+            android:id="@+id/widget_flipper_040_b"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+    </ViewFlipper>
+
+    <ViewFlipper
+        android:id="@+id/widget_flipper_070"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:autoStart="false"
+        android:inAnimation="@anim/widget_fade_in_070"
+        android:outAnimation="@anim/widget_fade_out_070"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_flipper_070_a"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+
+        <ImageView
+            android:id="@+id/widget_flipper_070_b"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+    </ViewFlipper>
+
+    <ViewFlipper
+        android:id="@+id/widget_flipper_100"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:autoStart="false"
+        android:inAnimation="@anim/widget_fade_in_100"
+        android:outAnimation="@anim/widget_fade_out_100"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_flipper_100_a"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+
+        <ImageView
+            android:id="@+id/widget_flipper_100_b"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+    </ViewFlipper>
+
+
 </FrameLayout>

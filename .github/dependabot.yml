@@ -1,0 +1,60 @@
+# v3.2: Dependabot の設定。
+#
+# - Gradle の依存関係（/ の settings.gradle.kts から解決）と GitHub Actions を週1回確認。
+# - パッチ / マイナー更新は1つの PR にまとめ、メジャー更新は別の PR にする。
+# - Dependabot の **Security Updates**（既知の脆弱性に対する自動 PR）は YAML ではなく、
+#   リポジトリの Settings > Code security and analysis で
+#   「Dependabot alerts」と「Dependabot security updates」を有効にする必要がある。
+version: 2
+updates:
+  - package-ecosystem: "gradle"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Tokyo"
+    open-pull-requests-limit: 5
+    groups:
+      gradle-minor-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+      gradle-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+    labels:
+      - "dependencies"
+      - "gradle"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Tokyo"
+    open-pull-requests-limit: 3
+    groups:
+      actions-minor-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+      actions-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+    labels:
+      - "dependencies"
+      - "github-actions"

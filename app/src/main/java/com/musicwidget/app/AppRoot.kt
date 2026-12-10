@@ -1,8 +1,12 @@
 package com.musicwidget.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,14 +14,31 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,7 +47,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 
 /**
@@ -40,15 +65,21 @@ import androidx.compose.ui.graphics.graphicsLayer
  *  設定のサブ画面を閉じたときに「後ろのウィジェット設定の文字が透ける」ため、
  *  各画面を **完全不透明の surface の面** に載せるようにした（下の ParallaxHost）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppRoot(state: AppState) {
     WidgetAppTheme(themeVersion = state.themeVersion) {
         val background = MaterialTheme.colorScheme.surface
         Surface(Modifier.fillMaxSize(), color = background) {
+            // v3.2-bate10: `systemBars` は別ウィンドウ（共有シート）が前面に出ると
+            // 「いま隠れている」とみなして 0 を返し、ステータスバーぶんの余白が
+            // 消えて画面が上へ詰まっていた（実機スクショ 1000020768）。
+            // 可視性を無視する insets にすると、共有シートを開いても
+            // ステータスバー・ナビゲーションバーの高さは常に確保される。
             Box(
                 Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.systemBars)
+                    .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)
             ) {
                 ParallaxHost(
                     route = state.route,
@@ -64,29 +95,30 @@ fun AppRoot(state: AppState) {
                     }
                 }
 
+                // v3.2-bate8: 下部バーと「＋」を **同じ高さ・同じボトムライン** に
+                // 並べた1つの塊（BottomDock）にした。これまでは「＋」がバーの右上に
+                // 浮いていて、スクロール末尾の項目に重なっていた。
+                //
+                // 影のチラつき対策（設定の子項目から戻るとき）：出入りは
+                // フェードだけにして、scale / slide はかけない。拡大縮小の途中で
+                // Surface の影が「半透明の丸」として2枚に見えていたため。
                 AnimatedVisibility(
                     visible = state.route == Route.MAIN,
                     modifier = Modifier.align(Alignment.BottomCenter),
-                    enter = fadeIn(spring(stiffness = 600f)) +
-                        slideInVertically(spring(dampingRatio = 0.7f, stiffness = 420f)) { it / 3 } +
-                        scaleIn(
-                            initialScale = 0.9f,
-                            animationSpec = spring(dampingRatio = 0.6f, stiffness = 420f)
-                        ),
-                    exit = fadeOut(spring(stiffness = 800f)) +
-                        slideOutVertically(spring(dampingRatio = 1f, stiffness = 600f)) { it / 3 } +
-                        scaleOut(targetScale = 0.94f, animationSpec = spring(stiffness = 600f))
+                    enter = fadeIn(spring(stiffness = 900f)),
+                    exit = fadeOut(spring(stiffness = 900f))
                 ) {
-                    FloatingIsland(state)
+                    BottomDock(state)
                 }
 
                 SettingsSheet(state)
 
-                // v3.1.4: 強制アップデート（キャンセル不可）。任意の更新のお知らせより先に出す。
-                ForcedUpdateDialog(state)
-
                 // v3.1.1: 起動ごとに一度だけ「更新しました」を出す（前回の versionCode と比較）。
                 UpdateNoticeDialog()
+
+                // v3.1.3 / v3.1.4 移植: 更新のお知らせと、キャンセルできない強制アップデート。
+                UpdateDialogs(state)
+                ForcedUpdateDialog(state)
             }
         }
     }
@@ -95,6 +127,145 @@ fun AppRoot(state: AppState) {
         if (state.sheetOpen) state.sheetOpen = false else state.back()
     }
 }
+
+/**
+ * v3.2-bate8: 下部のフローティングバーと右のボタンの塊。
+ *
+ * v3.2-bate9: 右のボタンをタブごとに統一した。
+ *  - デザイン   : ＋（ウィジェット追加）
+ *  - Music Now : 共有（共有カードの画像を作って共有シートを開く）
+ *  - 設定       : ＋（ウィジェット追加）
+ *
+ * v3.2-bate11（本人の実機フィードバック）:
+ *  - これまでは「バー＋ボタン」を1つの Row として中央寄せしていたため、
+ *    タブでバーの幅が変わると、右の丸ボタンが押されて左右にズレていた。
+ *    ボタンは **右端（CenterEnd）に完全固定** し、バーはその左の領域で
+ *    中央寄せにする（バーが伸び縮みしてもボタンは1pxも動かない）。
+ *  - 丸ボタンは「＋」と「共有」で同じ 60dp に揃える。
+ *
+ * v3.2-bate12（「右下の共有/+ボタンの影がバグってる」）:
+ *  - 影は [Modifier.shadow] が "ビューの外側" に描くので、親が
+ *    クリップすると四角く切れる。
+ *
+ * v3.2-bate15（「タブを切り替えると2つの丸ボタンが重なって透ける」）:
+ *  - 丸い土台（60dp・背景色・影）は **1個だけ固定** で置き、フェードさせない。
+ *    タブで変わるのは中のアイコン（＋ ↔ 共有）と押したときの動作だけにし、
+ *    アイコンだけを [AnimatedContent] でクロスフェードする。土台ごと入れ替えると、
+ *    切り替えのあいだ2枚が半透明で重なり、後ろのカードの文字が透けたり
+ *    影が二重に見えていた。
+ *  - 影は左の [MainTabBar] と同じ `Surface` + `shadowElevation = 14.dp` に揃え、
+ *    外側に 16dp の余白を取って影が切れないようにした。
+ *  - 押したときの形は「＋」と同じ（26% の角丸四角へモーフ）に統一した。
+ */
+@Composable
+private fun BottomDock(state: AppState) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 22.dp)
+    ) {
+        // 左側の領域（丸ボタンのぶんを空ける）でバーを中央寄せにする。
+        // fillMaxWidth はこの入れ物にだけかけ、バー自体は中身の幅のまま
+        // （Surface が横に伸びて見えないよう、Center で包む）。
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxWidth()
+                // v3.2: 丸ボタンを 60dp → 52dp（左のタブバーの「内枠」＝52dp と
+                // 同じ大きさ）にした。バーは「影の余白16 + ボタン52 + すき間12」
+                // ＝ 80dp を空けて、外枠と重ならず、影も外へ出るようにする。
+                .padding(end = 80.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            MainTabBar(state)
+        }
+        // v3.2: 土台（円・色・影）はタブが変わっても同じものを置いたまま。
+        // 16dp の余白で 14dp の影が切れないようにする。
+        Box(Modifier.align(Alignment.CenterEnd).padding(16.dp)) {
+            DockActionButton(state, sharing = state.tab == MainTab.MUSIC_NOW)
+        }
+    }
+}
+
+/**
+ * v3.2-bate15: 右下の丸ボタン。土台は1個だけで、中身（アイコンと動作）だけを切り替える。
+ *
+ *  - 影は [MainTabBar] と同じ `Surface` + `shadowElevation = 14.dp`。
+ *  - 押すと「＋」（[MorphIconButton]）と同じ 26% の角丸四角へモーフし、0.9 倍に沈む。
+ *  - デザイン / 設定タブは＋（ウィジェットの追加）、at Music タブは共有。
+ */
+@Composable
+private fun DockActionButton(state: AppState, sharing: Boolean) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    // 押したときは丸（50%）から、＋と同じ 26% の角丸四角へ。
+    val corner by animateFloatAsState(
+        targetValue = if (pressed) DOCK_PRESSED_CORNER_PERCENT else 50f,
+        animationSpec = ExpressiveMotion.defaultSpatialSpec(),
+        label = "dockCorner"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.9f else 1f,
+        animationSpec = ExpressiveMotion.pressSpec(),
+        label = "dockScale"
+    )
+    val shape = RoundedCornerShape(percent = corner.coerceIn(0f, 50f).toInt())
+    Surface(
+        modifier = Modifier
+            .size(DOCK_ACTION_SIZE)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+        shape = shape,
+        color = MaterialTheme.colorScheme.primary,
+        shadowElevation = 14.dp
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(shape)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current
+                ) {
+                    if (sharing) state.shareMusicNow() else state.pinCurrentWidget()
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            // 土台はそのまま、アイコンだけをフェードで入れ替える。
+            AnimatedContent(
+                targetState = sharing,
+                transitionSpec = {
+                    (fadeIn(spring(stiffness = 900f)) togetherWith fadeOut(spring(stiffness = 900f)))
+                        .using(SizeTransform(clip = false))
+                },
+                label = "dockIcon"
+            ) { share ->
+                Icon(
+                    painter = painterResource(if (share) R.drawable.ic_share else R.drawable.ic_add),
+                    contentDescription = state.activity.getString(
+                        if (share) R.string.share_card_action else R.string.cd_add_widget
+                    ),
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    // v3.2: 土台 52dp に合わせてアイコンも 22.4dp（タブの 22dp と同じ）。 
+                    modifier = Modifier.size(DOCK_ACTION_SIZE * 0.43f)
+                )
+            }
+        }
+    }
+}
+
+/** 右下の丸ボタンを押したときの角丸（%）。「＋」と同じ 26%。 */
+internal const val DOCK_PRESSED_CORNER_PERCENT = 26f
+
+/**
+ * v3.2: 右下の丸ボタンの大きさ。
+ *
+ * 左のタブバーの「内枠」（[MainTabItem] の 52dp）と同じにして、バーと
+ * 並べたときに大きく見えないようにする。影（14dp）は外側の 16dp の余白に収める。
+ */
+internal val DOCK_ACTION_SIZE = 52.dp
 
 /**
  * パララックス横スライド。
@@ -187,5 +358,39 @@ fun ParallaxHost(
                 }
             }
         }
+    }
+}
+
+
+// ------------------------------------------------------- v3.1.3 移植: ダイアログ --
+
+/**
+ * 更新ドット / 右上のバージョンから開く2種類のダイアログ。
+ *  - 新しい版あり → リリースノートの概要と「GitHub を開く」
+ *  - 最新 / 確認失敗 → いまのバージョンと「もう一度確認」
+ */
+@Composable
+private fun UpdateDialogs(state: AppState) {
+    // ウィジェットの更新ドットから開かれたときは、そのまま確認ダイアログを出す。
+    LaunchedEffect(state.openUpdateOnLaunch) {
+        if (state.openUpdateOnLaunch) {
+            state.openVersionInfo()
+            state.consumeUpdateDialogRequest()
+        }
+    }
+    val update = state.update
+    if (state.showUpdateDialog && update != null) {
+        UpdateAvailableDialog(
+            update = update,
+            currentVersion = BuildConfig.VERSION_NAME,
+            onDismiss = { state.closeUpdateDialog() }
+        )
+    }
+    if (state.showVersionDialog) {
+        VersionInfoDialog(
+            state = state,
+            onOpenUpdate = { state.showAvailableUpdate() },
+            onDismiss = { state.closeUpdateDialog() }
+        )
     }
 }

@@ -12,7 +12,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -20,6 +19,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -291,6 +293,177 @@ private fun IslandItem(
                                 maxLines = 1
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------- 3タブの下部バー --
+
+/**
+ * v3.2-bate6: 下部の3タブ（デザイン / Music Now / 設定）。
+ *
+ * 選んでいるタブだけが横に伸びてラベルを出す（Nowbar Hub と同じ硬めのバネ）。
+ * 設定は歯車ではなく「設定」タブそのもの。デザインタブの「＋」は、バーとは
+ * 別の独立した FAB として右下に置く（[AppRoot]）。
+ */
+/**
+ * v3.2-bate12: 下部タブバーの幅の決め方（テストできるよう純粋な計算にした）。
+ *
+ * 選ばれているタブを expanded に広げるが、残りの幅が足りなければ黙って詰める。
+ * アイコン（22dp）は絶対に縮めない（[MainTabItem] は requiredSize(22.dp)）。
+ */
+internal object MainTabMetrics {
+
+    /** 縮んだタブの幅（dp）。 */
+    const val COLLAPSED_DP = 52f
+
+    /** Row の内側余白（8dp × 2）。 */
+    const val ROW_PADDING_DP = 16f
+
+    /** タブ間の間隔（6dp × 2）。 */
+    const val GAPS_DP = 12f
+
+    /**
+     * 選ばれているタブに使える幅（dp）。
+     *
+     * @param preferred 本来の幅（デザイン 116 / at Music 116 / 設定 104）
+     * @param maxWidth バーに渡された最大幅（分からなければ Infinity）
+     */
+    fun expandedWidthDp(preferred: Float, maxWidth: Float): Float {
+        if (!maxWidth.isFinite()) return preferred
+        val room = maxWidth - ROW_PADDING_DP - GAPS_DP - COLLAPSED_DP * 2f
+        return preferred.coerceAtMost(room).coerceAtLeast(COLLAPSED_DP)
+    }
+}
+
+@Composable
+fun MainTabBar(state: AppState, modifier: Modifier = Modifier) {
+    // v3.2-bate12: 選ばれているタブの幅を「実際に空いている幅」から逆算する。
+    //
+    // これまでは Music Now のときに 132dp 固定で、360dp 幅の Galaxy S22 では
+    // 「バーの領域 248dp −（16 + 12 + 52×2）= 116dp」しか残らないのに
+    // 132dp を要求してしまうため、3つ目のタブが 16dp 押し込まれ、歯車アイコン
+    // （22dp）が縮んでいた（実機報告「Music Now を開くと設定アイコンが小さくなる」）。
+    val preferred = when (state.tab) {
+        MainTab.DESIGN -> 116.dp
+        // v3.2-bate13: 「Music Now」→「at Music」に短くなったので 132 → 116dp。
+        // 右の丸ボタン（60dp + 余白）とは 12dp 以上あけて、絶対に重ならない。
+        MainTab.MUSIC_NOW -> 116.dp
+        MainTab.SETTINGS -> 104.dp
+    }
+    BoxWithConstraints(modifier) {
+        val expanded = MainTabMetrics
+            .expandedWidthDp(preferred.value, maxWidth.value)
+            .dp
+
+        Surface(
+            // v3.2-bate8: 下の余白は BottomDock（AppRoot）がまとめて持つ。
+            // ここで持つと「＋」と同じボトムラインに揃えられない。
+            shape = RoundedCornerShape(34.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 4.dp,
+            shadowElevation = 14.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MainTabItem(
+                    label = stringRes(R.string.tab_design),
+                    iconRes = R.drawable.ic_palette,
+                    selected = state.tab == MainTab.DESIGN,
+                    expandedWidth = expanded
+                ) { state.selectTab(MainTab.DESIGN) }
+                MainTabItem(
+                    label = stringRes(R.string.tab_music_now),
+                    iconRes = R.drawable.ic_music_note,
+                    selected = state.tab == MainTab.MUSIC_NOW,
+                    expandedWidth = expanded
+                ) { state.selectTab(MainTab.MUSIC_NOW) }
+                MainTabItem(
+                    label = stringRes(R.string.tab_settings),
+                    iconRes = R.drawable.ic_settings,
+                    selected = state.tab == MainTab.SETTINGS,
+                    expandedWidth = expanded
+                ) { state.selectTab(MainTab.SETTINGS) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainTabItem(
+    label: String,
+    iconRes: Int,
+    selected: Boolean,
+    expandedWidth: Dp,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val width by animateDpAsState(
+        targetValue = if (selected) expandedWidth else 52.dp,
+        animationSpec = spring(dampingRatio = 0.64f, stiffness = 700f),
+        label = "tabWidth"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = 0.60f, stiffness = 800f),
+        label = "tabPress"
+    )
+    Surface(
+        modifier = Modifier
+            .width(width)
+            .height(52.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick
+            ),
+        shape = CircleShape,
+        color = if (selected) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary
+        else MaterialTheme.colorScheme.onSurfaceVariant
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = label,
+                    // v3.2-bate12: 幅が足りない端末でもアイコンは絶対に縮めない
+                    // （requiredSize は親の制約を無視して 22dp を保つ）。
+                    modifier = Modifier.requiredSize(22.dp)
+                )
+                AnimatedVisibility(
+                    visible = selected,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(120))
+                ) {
+                    Row {
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            // v3.2-bate12: 狭い端末ではラベルだけを「…」で詰める
+                            // （アイコン 22dp は requiredSize で守る）。
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false
+                        )
                     }
                 }
             }
@@ -609,6 +782,32 @@ fun SwitchRow(
     }
 }
 
+/**
+ * v3.2-bate3: スライダーの「最後に触っていた値」。
+ *
+ * Material3 の Slider は値を持たない（呼び出し側の state が正）。素早く離すと、
+ * onValueChangeFinished が呼ばれた時点の `value` が1つ前の目盛りのまま
+ * 残っていることがあり、その値を保存すると「1目盛り前に戻る」ように見えた。
+ * onValueChange で必ず最新値を控え、離した瞬間はそれを保存する。
+ */
+internal class SliderValueBuffer(initial: Int) {
+    var latest: Int = initial
+        private set
+
+    fun onChanged(value: Int) {
+        latest = value
+    }
+
+    /** 離したときに保存する値（引数の state は使わない）。 */
+    @Suppress("UNUSED_PARAMETER")
+    fun commit(valueFromState: Int): Int = latest
+
+    /** 外から値が変わったとき（別の設定を読み直した等）は追従する。 */
+    fun syncExternal(value: Int, dragging: Boolean) {
+        if (!dragging) latest = value
+    }
+}
+
 /** 濃さスライダー。0% = 透明、100% = 最大。 */
 @Composable
 fun LabeledSlider(
@@ -620,6 +819,12 @@ fun LabeledSlider(
     modifier: Modifier = Modifier,
     range: IntRange = 0..100
 ) {
+    // v3.2-bate3: 素早く離しても最新値を保存する。
+    val buffer = remember { SliderValueBuffer(value) }
+    var dragging by remember { mutableStateOf(false) }
+    LaunchedEffect(value, dragging) {
+        buffer.syncExternal(value, dragging)
+    }
     Column(modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -637,8 +842,16 @@ fun LabeledSlider(
         }
         Slider(
             value = value.toFloat(),
-            onValueChange = { onChange(it.toInt()) },
-            onValueChangeFinished = { onChangeFinished(value) },
+            onValueChange = {
+                dragging = true
+                val next = it.toInt()
+                buffer.onChanged(next)
+                onChange(next)
+            },
+            onValueChangeFinished = {
+                onChangeFinished(buffer.commit(value))
+                dragging = false
+            },
             valueRange = range.first.toFloat()..range.last.toFloat(),
             steps = (range.last - range.first - 1).coerceAtLeast(0)
         )
@@ -731,73 +944,6 @@ fun StatusPill(granted: Boolean, onClick: () -> Unit, modifier: Modifier = Modif
         Text(
             stringRes(if (granted) R.string.status_short_granted else R.string.status_short_denied),
             style = MaterialTheme.typography.labelMedium,
-            color = ink
-        )
-    }
-}
-
-/**
- * v3.1.2: 右上のチップ（通知アクセスが許可済みのとき）。
- *
- *  - ふつうは **バージョン**（`v3.1.2`）を出し、押すと現在のバージョンと
- *    「もう一度確認」のダイアログへ。
- *  - 新しい版が見つかっているときは **「更新があります」** に切り替え、
- *    目立つ配色（primaryContainer）と縁取り・ドットで気づけるようにする。
- *  - 押し心地・沈み込みは [StatusPill] と同じ。
- */
-@Composable
-fun VersionPill(
-    versionName: String,
-    hasUpdate: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = MaterialTheme.colorScheme
-    val bg by animateColorAsState(
-        targetValue = if (hasUpdate) colors.primaryContainer else colors.secondaryContainer,
-        label = "versionPillBg"
-    )
-    val ink by animateColorAsState(
-        targetValue = if (hasUpdate) colors.onPrimaryContainer else colors.onSecondaryContainer,
-        label = "versionPillInk"
-    )
-    val dot by animateColorAsState(
-        targetValue = if (hasUpdate) colors.primary else colors.outline,
-        label = "versionPillDot"
-    )
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.95f else 1f,
-        animationSpec = ExpressiveMotion.pressSpec(),
-        label = "versionPillScale"
-    )
-    Row(
-        modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(CircleShape)
-            .background(bg)
-            .then(
-                if (hasUpdate) {
-                    Modifier.border(1.dp, colors.primary.copy(alpha = 0.45f), CircleShape)
-                } else {
-                    Modifier
-                }
-            )
-            .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-        Spacer(Modifier.width(6.dp))
-        Text(
-            if (hasUpdate) stringRes(R.string.status_update_available)
-            else stringRes(R.string.status_version, versionName),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (hasUpdate) FontWeight.SemiBold else FontWeight.Medium,
             color = ink
         )
     }

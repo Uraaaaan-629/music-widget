@@ -1,0 +1,340 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.2-bate11: One UI 2×2 の「純正寄り」デザイン（本人確定案
+     downloads/ideas/mw_oneui_2x2_stock.png）。
+
+     ・全面ジャケ写: セルいっぱいにジャケ写を敷く（角丸と下のグラデーションは
+       WidgetBackground.stockHero が1枚のビットマップに描く）。
+     ・下半分: 上へ向かって透明に溶ける半透明グラデーション（ぼかし＋色ティント）。
+     ・文字: 曲名（＋アーティスト名）と、歌詞 ON のときは現在行・次の行を左端揃え。
+     ・操作: 最下段に ⏮ ▶ ⏭ を横一列（▶ は白丸）、一番下に極細のシークバー。
+
+     widget_2x2.xml（bate6 の「左上ジャケ写＋右に縦並び」）は他サイズのために
+     残しているが、One UI の 2×2 はこのレイアウトを使う。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/transparent">
+
+    <!-- 背景（ジャケ写が無いとき・角の外側に見える面）。 -->
+    <ImageView
+        android:id="@+id/widget_bg_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_bg_card"
+        android:contentDescription="@null" />
+
+    <!-- ジャケ写ぼかしの背景（このレイアウトでは全面ジャケ写が主役なので使わない）。 -->
+    <ImageView
+        android:id="@+id/widget_bg_gradient"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+
+    <!-- 全面ジャケ写（角丸・下グラデーション込みの1枚絵）。 -->
+    <ImageView
+        android:id="@+id/widget_art"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:contentDescription="@string/cd_album_art" />
+
+    <!-- ガラス層（このレイアウトではフチ線を1枚絵の中に描くので使わない）。 -->
+    <ImageView
+        android:id="@+id/widget_bg_glass"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+
+    <LinearLayout
+        android:id="@+id/widget_root"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:gravity="bottom"
+        android:background="@android:color/transparent"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="13dp">
+
+        <!-- 曲名（2行まで）＋白文字用の影違い。 -->
+        <FrameLayout
+            android:id="@+id/widget_title_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <TextView
+                android:id="@+id/widget_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="start"
+                android:textSize="17sp"
+                android:textColor="@color/widget_text"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:includeFontPadding="false" />
+
+            <TextView
+                android:id="@+id/widget_title_halo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="start"
+                android:textSize="17sp"
+                android:textColor="@color/widget_text"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:shadowColor="#B3000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="6" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/widget_artist"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="@color/widget_text"
+            android:textSize="11.5sp"
+            android:visibility="gone"
+            android:gravity="start" />
+
+        <TextView
+            android:id="@+id/widget_artist_halo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+                android:shadowColor="#B3000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="5"
+            android:textColor="@color/widget_text"
+            android:textSize="11.5sp"
+            android:visibility="gone"
+            android:gravity="start" />
+
+        <!-- 歌詞（ON のときだけ）: 現在行＋次の行を左端揃え。 -->
+        <LinearLayout
+            android:id="@+id/widget_lyric_block"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/widget_lyric_prev"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/widget_text"
+                android:textSize="9.5sp"
+                android:visibility="gone"
+                android:shadowColor="#B3000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="5"
+                />
+
+            <TextView
+                android:id="@+id/widget_lyric_now"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:lineSpacingExtra="1dp"
+                android:maxLines="2"
+                android:textColor="@color/widget_text"
+                android:textSize="12sp"
+                android:shadowColor="#B3000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="5"
+                />
+
+            <TextView
+                android:id="@+id/widget_lyric_next"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/widget_text"
+                android:textSize="9.5sp"
+                android:visibility="gone"
+                android:shadowColor="#B3000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="5"
+                />
+        </LinearLayout>
+
+        <!-- 最下段: ⏮ ▶ ⏭ の横一列（▶ は白丸）。
+             v3.2-bate13: ▶ の左右マージンを 20dp → 12dp に縮め、3つのボタンを
+             少し中央寄りにまとめた（本人の「< > を少し中央寄り」）。
+             v3.2-bate12: 高さ 44dp に 46dp の▶を入れていたため、白丸の上下が
+             1dp ずつ欠けて見えていた（実機スクショ 1000020899）。行の高さを
+             中身（46dp）より十分大きく取り、欠けを無くす。 -->
+        <LinearLayout
+            android:id="@+id/widget_controls"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal"
+            android:gravity="center">
+
+            <ImageView
+                android:id="@+id/widget_prev"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:padding="5dp"
+                android:background="@drawable/control_ripple"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_previous"
+                android:contentDescription="@string/cd_previous" />
+
+            <ImageView
+                android:id="@+id/widget_play"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
+                android:padding="0dp"
+                android:background="@drawable/control_ripple"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_play"
+                android:contentDescription="@string/cd_toggle" />
+
+            <ImageView
+                android:id="@+id/widget_next"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:padding="5dp"
+                android:background="@drawable/control_ripple"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_next"
+                android:contentDescription="@string/cd_next" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 一番下の極細シークバー（設定 ON のときだけ）。 -->
+    <ImageView
+        android:id="@+id/widget_progress"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:layout_gravity="bottom"
+        android:layout_marginHorizontal="18dp"
+        android:layout_marginBottom="6dp"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+
+    <!-- v3.1.3 移植: 更新ありの赤ドット。 -->
+    <ImageView
+        android:id="@+id/widget_update_dot"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="6dp"
+        android:layout_marginEnd="6dp"
+        android:clickable="true"
+        android:focusable="false"
+        android:scaleType="fitCenter"
+        android:src="@drawable/widget_update_dot"
+        android:visibility="gone"
+        android:contentDescription="@null" />
+
+    <!-- フェード切り替え用の常駐 ViewFlipper（070 だけを使う）。 -->
+    <ViewFlipper
+        android:id="@+id/widget_flipper_040"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:autoStart="false"
+        android:inAnimation="@anim/widget_fade_in_040"
+        android:outAnimation="@anim/widget_fade_out_040"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_flipper_040_a"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+
+        <ImageView
+            android:id="@+id/widget_flipper_040_b"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+    </ViewFlipper>
+
+    <ViewFlipper
+        android:id="@+id/widget_flipper_070"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:autoStart="false"
+        android:inAnimation="@anim/widget_fade_in_070"
+        android:outAnimation="@anim/widget_fade_out_070"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_flipper_070_a"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+
+        <ImageView
+            android:id="@+id/widget_flipper_070_b"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+    </ViewFlipper>
+
+    <ViewFlipper
+        android:id="@+id/widget_flipper_100"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:autoStart="false"
+        android:inAnimation="@anim/widget_fade_in_100"
+        android:outAnimation="@anim/widget_fade_out_100"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_flipper_100_a"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+
+        <ImageView
+            android:id="@+id/widget_flipper_100_b"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="fitXY"
+            android:contentDescription="@null" />
+    </ViewFlipper>
+</FrameLayout>

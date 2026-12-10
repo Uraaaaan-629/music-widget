@@ -33,7 +33,8 @@
          曲名は全幅（2行まで）、アーティスト名はその下の1行。 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@android:color/transparent">
 
     <ImageView
         android:id="@+id/widget_bg_image"
@@ -70,37 +71,14 @@
             android:orientation="horizontal"
             android:gravity="center_vertical">
 
-            <!-- v3.1.3: ジャケ写を枠（widget_art_box）で包み、その右上に更新の
-                 ドットを重ねる。2×2 はセルの右上が ⏮ の位置なので、セルの角に
-                 ドットを置くと ⏮ を押せなくなる。ジャケ写の角に載せれば、
-                 ボタンに触らず「右上」に見える。
-                 （ほかのレイアウトは root の右上に直接置いている） -->
-            <FrameLayout
-                android:id="@+id/widget_art_box"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content">
-
-                <ImageView
-                    android:id="@+id/widget_art"
-                    android:layout_width="97dp"
-                    android:layout_height="97dp"
-                    android:layout_gravity="top"
-                    android:scaleType="fitCenter"
-                    android:src="@drawable/art_placeholder_m3"
-                    android:contentDescription="@string/cd_album_art" />
-
-                <ImageView
-                    android:id="@+id/widget_update_dot"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
-                    android:layout_gravity="top|end"
-                    android:layout_marginTop="2dp"
-                    android:layout_marginEnd="2dp"
-                    android:contentDescription="@string/cd_update"
-                    android:scaleType="fitXY"
-                    android:src="@drawable/widget_update_dot"
-                    android:visibility="gone" />
-            </FrameLayout>
+            <ImageView
+                android:id="@+id/widget_art"
+                android:layout_width="97dp"
+                android:layout_height="97dp"
+                android:layout_gravity="top"
+                android:scaleType="fitCenter"
+                android:src="@drawable/art_placeholder_m3"
+                android:contentDescription="@string/cd_album_art" />
 
             <!-- ジャケ写とボタン列のすき間（weight で残りを吸う）。
                  RemoteViews は <Space> を inflate できないので空の LinearLayout。 -->
@@ -188,17 +166,161 @@
                 android:textColor="@color/m3_on_surface"
                 android:textSize="12sp"
                 android:visibility="gone" />
-        </LinearLayout>
-    </LinearLayout>
+            <!-- v3.2: 歌詞（前の行・現在の行・次の行）。設定「歌詞を表示」が ON で、
+                 2行以上のサイズのときだけ WidgetUpdater が出す。現在の行だけ強調。 -->
+            <LinearLayout
+                android:id="@+id/widget_lyric_block"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:orientation="vertical"
+                android:visibility="gone">
 
-    <!-- v3.1-beta1: 進み具合のバーは底辺ぴったり。 -->
+                <TextView
+                    android:id="@+id/widget_lyric_prev"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:textColor="@color/widget_text"
+                    android:textSize="9.5sp" />
+
+                <!-- v3.2-bate9: 歌詞の現在行。静止した1枚の TextView（アニメ廃止）。
+                     曲名・前後の行と左端をそろえるため、余白は付けない。 -->
+                <TextView
+                    android:id="@+id/widget_lyric_now"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="start"
+                    android:paddingStart="0dp"
+                    android:paddingEnd="0dp"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
+                    android:includeFontPadding="false"
+                    android:minLines="2"
+                    android:maxLines="2"
+                    android:textColor="@color/widget_text"
+                    android:textSize="12.5sp" />
+
+            <TextView
+                android:id="@+id/widget_lyric_next"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/widget_text"
+                android:textSize="9.5sp" />
+        </LinearLayout>
+
+    </LinearLayout>
+</LinearLayout>
+
+<!-- v3.1-beta1: 進み具合のバーは底辺ぴったり。 -->
+<ImageView
+    android:id="@+id/widget_progress"
+    android:layout_width="match_parent"
+    android:layout_height="4dp"
+    android:layout_gravity="bottom"
+    android:layout_marginBottom="0dp"
+    android:scaleType="fitXY"
+    android:visibility="gone"
+    android:contentDescription="@null" />
+
+<!-- v3.1.3 移植: 新しい版があるときの赤いドット（直径22dp・白フチ）。 -->
+<ImageView
+    android:id="@+id/widget_update_dot"
+    android:layout_width="22dp"
+    android:layout_height="22dp"
+    android:layout_gravity="top|end"
+    android:layout_marginTop="5dp"
+    android:layout_marginEnd="5dp"
+    android:clickable="true"
+    android:focusable="false"
+    android:scaleType="fitCenter"
+    android:src="@drawable/widget_update_dot"
+    android:visibility="gone"
+    android:contentDescription="@null" />
+<!-- v3.2-bate6: フェード切り替え用の常駐 ViewFlipper（0.4 / 0.7 / 1.0 秒）。
+     レイアウトが inflate された時点で必ず1枚目（前の絵）が表示されるので、
+     RemoteViews の setDisplayedChild で2枚目（新しい絵）へ動かすだけで
+     alpha＋scale のフェードが確実に走る（v3.2-bate5 の addView 方式は、
+     新しい ViewFlipper が一度も描かれないまま切り替わり、フェードが
+     飛んでいた）。使う1つだけ VISIBLE、他は GONE。 -->
+<ViewFlipper
+    android:id="@+id/widget_flipper_040"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:autoStart="false"
+    android:inAnimation="@anim/widget_fade_in_040"
+    android:outAnimation="@anim/widget_fade_out_040"
+    android:visibility="gone">
+
     <ImageView
-        android:id="@+id/widget_progress"
+        android:id="@+id/widget_flipper_040_a"
         android:layout_width="match_parent"
-        android:layout_height="4dp"
-        android:layout_gravity="bottom"
-        android:layout_marginBottom="0dp"
+        android:layout_height="match_parent"
         android:scaleType="fitXY"
-        android:visibility="gone"
         android:contentDescription="@null" />
+
+    <ImageView
+        android:id="@+id/widget_flipper_040_b"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:contentDescription="@null" />
+</ViewFlipper>
+
+<ViewFlipper
+    android:id="@+id/widget_flipper_070"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:autoStart="false"
+    android:inAnimation="@anim/widget_fade_in_070"
+    android:outAnimation="@anim/widget_fade_out_070"
+    android:visibility="gone">
+
+    <ImageView
+        android:id="@+id/widget_flipper_070_a"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:contentDescription="@null" />
+
+    <ImageView
+        android:id="@+id/widget_flipper_070_b"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:contentDescription="@null" />
+</ViewFlipper>
+
+<ViewFlipper
+    android:id="@+id/widget_flipper_100"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:autoStart="false"
+    android:inAnimation="@anim/widget_fade_in_100"
+    android:outAnimation="@anim/widget_fade_out_100"
+    android:visibility="gone">
+
+    <ImageView
+        android:id="@+id/widget_flipper_100_a"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:contentDescription="@null" />
+
+    <ImageView
+        android:id="@+id/widget_flipper_100_b"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:contentDescription="@null" />
+</ViewFlipper>
+
+
 </FrameLayout>

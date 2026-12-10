@@ -74,11 +74,43 @@ object NowPlaying {
     @Volatile
     var artist: String = ""
 
+    /** v3.2: アルバム名（歌詞の取得で使う。無ければ空）。 */
+    @Volatile
+    var album: String = ""
+
     @Volatile
     var isPlaying: Boolean = false
 
     @Volatile
     var albumArt: Bitmap? = null
+
+    /**
+     * v3.2-bate8: [albumArt] が **どの曲の絵か**。
+     *
+     * 曲送り直後、Apple Music は「新しい曲名・ジャケ写なし」を先に送り、
+     * 1.5 秒後にジャケ写付きで送ってくる。グレースの間は前の曲の絵を表示し続ける
+     * ので、このキーを持たないと「新しい曲の絵」として前の曲のジャケ写を
+     * 保存してしまう（Music Now の1位ジャケ写ズレの原因）。
+     */
+    @Volatile
+    private var artTrackKey: String? = null
+
+    /** 曲を見分けるキー（保存側の songKey と同じ作り）。 */
+    internal fun trackKey(title: String, artist: String): String =
+        title.trim().lowercase(java.util.Locale.ROOT) + "\u0001" +
+            artist.trim().lowercase(java.util.Locale.ROOT)
+
+    /**
+     * v3.2-bate8: その曲のためのジャケ写だけを返す。
+     *
+     * グレース中（新しい曲名に対してまだ前の曲の絵しか無い）は null を返すので、
+     * Music Now は間違った絵を保存しない。表示側は今までどおり [albumArt] を使う。
+     */
+    fun albumArtFor(title: String, artist: String): Bitmap? {
+        val art = albumArt ?: return null
+        val key = artTrackKey ?: return null
+        return if (key == trackKey(title, artist)) art else null
+    }
 
     /**
      * v2.1-beta5: グレースピリオド（曲送り直後のチカつき防止）。
@@ -126,6 +158,14 @@ object NowPlaying {
      *
      * v3.1-beta8: 計算は [ProgressSync] に移した（1秒ごとの更新をテストできる）。
      */
+    /** v3.2: いまの再生位置（ミリ秒）。歌詞の行を決めるのに使う。 */
+    fun positionNow(): Long = ProgressSync.positionAt(
+        positionMs = positionMs,
+        playbackSpeed = playbackSpeed,
+        elapsedMs = SystemClock.elapsedRealtime() - positionAtElapsed,
+        durationMs = durationMs
+    )
+
     fun progressFraction(): Float = ProgressSync.fraction(
         positionMs = positionMs,
         playbackSpeed = playbackSpeed,
@@ -137,14 +177,20 @@ object NowPlaying {
      * v3.1-beta8: 1秒ティックのたびに、再生位置をセッションの値で補正する。
      * （位置はセッション側でも秒単位でしか更新されないことがあるので、
      *   毎秒読み直してずれを溜めない。）再生/停止の判定には触らない。
+     *
+     * v3.2-bate2: 基準時刻は **セッションが位置を書いた時刻**
+     * （`PlaybackState.lastPositionUpdateTime`）を使う。ここを「いまの時刻」に
+     * していたのが、再生中に歌詞が同じ行で固まる原因だった
+     * （毎秒、時間がその瞬間に巻き戻っていた）。
      */
     fun syncPosition(state: PlaybackState?) {
         if (state == null) {
             playbackSpeed = 0f
             return
         }
+        val now = SystemClock.elapsedRealtime()
         positionMs = state.position.coerceAtLeast(0L)
-        positionAtElapsed = SystemClock.elapsedRealtime()
+        positionAtElapsed = ProgressSync.positionBase(now, state.lastPositionUpdateTime)
         playbackSpeed = ProgressSync.speedFor(
             ProgressSync.isPlayingState(state.state),
             state.playbackSpeed
@@ -207,9 +253,11 @@ object NowPlaying {
         packageName = APPLE_MUSIC_PACKAGE
         title = ""
         artist = ""
+        album = ""
         durationMs = 0L
         positionMs = 0L
         albumArt = null
+        artTrackKey = null
     }
 
     /**
@@ -229,8 +277,10 @@ object NowPlaying {
             artToken++
             title = ""
             artist = ""
+            album = ""
             durationMs = 0L
             albumArt = null
+            artTrackKey = null
             return
         }
         title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE)
@@ -240,6 +290,7 @@ object NowPlaying {
             ?: metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
             ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
             ?: ""
+        album = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
         durationMs = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION)
         val art = metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)
@@ -247,8 +298,12 @@ object NowPlaying {
         if (art != null) {
             artToken++
             albumArt = art
+            // v3.2-bate8: この絵は「いまの曲名・アーティスト名」のもの。
+            artTrackKey = trackKey(title, artist)
         } else if (albumArt != null) {
             // v2.1-beta5: 曲送り直後の「ジャケ写なし」は 1.5 秒だけ前の絵を保つ。
+            // v3.2-bate8: 保つのは表示だけで、[artTrackKey] は前の曲のまま
+            // （新しい曲の絵として保存しない）。
             val token = ++artToken
             artHandler.postDelayed({
                 if (token == artToken && albumArt != null) {
@@ -277,8 +332,10 @@ object NowPlaying {
         val s = state?.state
         // v2.1-beta5: プログレスバー用に、位置・速度・その時刻を覚える。
         if (state != null) {
+            val now = SystemClock.elapsedRealtime()
             positionMs = state.position.coerceAtLeast(0L)
-            positionAtElapsed = SystemClock.elapsedRealtime()
+            // v3.2-bate2: 基準は「位置を書いた時刻」。不明なときだけ「いま」。
+            positionAtElapsed = ProgressSync.positionBase(now, state.lastPositionUpdateTime)
             // v3.1-beta8: 再生中に速度 0 が返ってもバーを止めない（ProgressSync）。
             playbackSpeed = ProgressSync.speedFor(
                 ProgressSync.isPlayingState(s),

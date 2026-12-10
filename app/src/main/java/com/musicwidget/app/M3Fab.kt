@@ -26,28 +26,32 @@ object M3Fab {
 
     fun bitmap(context: Context, shape: String, fill: Int, iconRes: Int, iconColor: Int): Bitmap {
         val key = "$shape|$fill|$iconRes|$iconColor"
-        cache[key]?.let { return it }
+        // v3.2-bate3: 本番の更新はワーカースレッド、プレビューは別スレッドからも
+        // 呼ばれる。HashMap への同時アクセスで別の色の絵が返らないようロックする。
+        synchronized(cache) {
+            cache[key]?.let { return it }
 
-        val output = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = fill
-        Shapes.drawShape(canvas, shape, RectF(0f, 0f, SIZE.toFloat(), SIZE.toFloat()), paint)
+            val output = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(output)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.color = fill
+            Shapes.drawShape(canvas, shape, RectF(0f, 0f, SIZE.toFloat(), SIZE.toFloat()), paint)
 
-        val icon: Drawable? = try {
-            context.getDrawable(iconRes)
-        } catch (e: Exception) {
-            null
+            val icon: Drawable? = try {
+                context.getDrawable(iconRes)
+            } catch (e: Exception) {
+                null
+            }
+            if (icon != null) {
+                icon.colorFilter = PorterDuffColorFilter(iconColor, PorterDuff.Mode.SRC_IN)
+                val inset = (SIZE * ICON_INSET).toInt()
+                icon.setBounds(inset, inset, SIZE - inset, SIZE - inset)
+                icon.draw(canvas)
+            }
+
+            if (cache.size > 12) cache.clear()
+            cache[key] = output
+            return output
         }
-        if (icon != null) {
-            icon.colorFilter = PorterDuffColorFilter(iconColor, PorterDuff.Mode.SRC_IN)
-            val inset = (SIZE * ICON_INSET).toInt()
-            icon.setBounds(inset, inset, SIZE - inset, SIZE - inset)
-            icon.draw(canvas)
-        }
-
-        if (cache.size > 12) cache.clear()
-        cache[key] = output
-        return output
     }
 }

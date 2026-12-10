@@ -13,6 +13,9 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import java.util.concurrent.Executors
 
 /**
@@ -36,6 +39,9 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
 
     /** v3.1-beta8: 曲名・再生状態のスナップショット（毎秒のティックで比較する）。 */
     private var lastNowPlayingKey: String? = null
+
+    /** v3.2-bate2: 歌詞の「いまの行」のスナップショット（行が変わったら描き直す）。 */
+    private var lastLyricKey: String? = null
 
     private var lastRender: (() -> Unit)? = null
 
@@ -80,14 +86,28 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             // v3.1-beta8: 毎秒の全レイヤー再描画はやめたが、曲送り・再生/停止
             // だけはアプリを開いたままでも追いつかせる（v3.1-beta1 からの挙動）。
             val key = nowPlayingKey()
+            val lyricKey = lyricLineKey()
             if (key != lastNowPlayingKey) {
                 lastNowPlayingKey = key
+                lastLyricKey = lyricKey
+                lastRender?.invoke()
+            } else if (lyricKey != null && lyricKey != lastLyricKey) {
+                // v3.2-bate2: 設定画面のプレビューでも歌詞の行が進むように、
+                // 行が変わったときだけ描き直す（毎秒のバー更新はそのまま）。
+                lastLyricKey = lyricKey
                 lastRender?.invoke()
             } else {
                 updateProgressOnly()
             }
             tickerHandler.postDelayed(this, PREVIEW_TICK_MS)
         }
+    }
+
+    /** v3.2-bate2: プレビューで「いま何行目か」を見るためのキー（歌詞 OFF は null）。 */
+    private fun lyricLineKey(): String? = try {
+        if (WidgetPrefs.showLyrics(context)) LyricsRepository.lineKey(context) else null
+    } catch (t: Throwable) {
+        null
     }
 
     private fun nowPlayingKey(): String = buildString {
@@ -115,7 +135,69 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         const val PREFS_DEBOUNCE_MS = 60L
     }
 
-    /** Compose が縮めている倍率。子（設計サイズ）にそのまま掛ける。 */
+    // ------------------------------------------------- v3.2-bate3: 停止/再開 --
+
+    @Volatile
+    private var tickerRunning = false
+
+    /** 画面が ON_PAUSE / ON_STOP になったらティッカーを止める。 */
+    private val lifecycleObserver = LifecycleEventObserver { _, event ->
+        when (event) {
+            Lifecycle.Event.ON_RESUME -> resumeTicker()
+            Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> pauseTicker()
+            else -> Unit
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        try {
+            findViewTreeLifecycleOwner()?.lifecycle?.addObserver(lifecycleObserver)
+        } catch (t: Throwable) {
+            // ライフサイクルが取れない宿主でも、描画依頼には応える。
+        }
+        resumeTicker()
+    }
+
+    override fun onDetachedFromWindow() {
+        try {
+            findViewTreeLifecycleOwner()?.lifecycle?.removeObserver(lifecycleObserver)
+        } catch (t: Throwable) {
+            // 外れていてもよい。
+        }
+        pauseTicker()
+        super.onDetachedFromWindow()
+    }
+
+    /** 1秒ティッカーを止める（画面が見えない間・閉じたあと）。 */
+    fun pauseTicker() {
+        tickerRunning = false
+        tickerHandler.removeCallbacks(ticker)
+        tickerHandler.removeCallbacks(refresh)
+    }
+
+    /** 1秒ティッカーを（まだ回っていなければ）開始する。 */
+    fun resumeTicker() {
+        if (disposed || tickerRunning) return
+        tickerRunning = true
+        tickerHandler.removeCallbacks(ticker)
+        tickerHandler.postDelayed(ticker, PREVIEW_TICK_MS)
+    }
+    /**
+     * Compose が縮めている倍率。子（設計サイズ）にそのまま掛ける。
+     *
+     * v3.2-bate7: この値を描画のたびに closure へ閉じ込めていたため、
+     * `animateDpAsState` の途中で前の倍率が使われ、1×3 で右が見切れたり
+     * 1×4 で幅が縮んだりしていた。いまは **レイアウト後の実サイズ**（[fitScale]）
+     * から倍率を決め、この値は「まだ測れていないとき」の初期値にだけ使う。
+     */
+    private var requestedScale = 1f
+
+    /** 貼ってある子の設計サイズ（px）。実サイズとの比で倍率を決める。 */
+    private var childDesignW = 0
+    private var childDesignH = 0
+
+    /** いま子に掛けている倍率（[applyScale] が決める）。 */
     private var contentScale = 1f
 
     init {
@@ -123,13 +205,21 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         clipChildren = false
         clipToPadding = false
         WidgetPrefs.store(context).registerOnSharedPreferenceChangeListener(prefsListener)
-        tickerHandler.postDelayed(ticker, PREVIEW_TICK_MS)
+        // v3.2-bate3: ティッカーは画面が見えている間だけ回す。
+        // 以前は init で回し始めて dispose まで止まらなかったため、設定画面を
+        // 閉じたあとも1秒ごとにバーを作り続けていた（電池・描画の無駄）。
+        // アタッチ後に宿主のライフサイクルを見て開始する（[onAttachedToWindow]）。
     }
 
     /** 画面が閉じたら裏のスレッドも止める。 */
     fun dispose() {
         disposed = true
-        tickerHandler.removeCallbacks(ticker)
+        pauseTicker()
+        try {
+            findViewTreeLifecycleOwner()?.lifecycle?.removeObserver(lifecycleObserver)
+        } catch (t: Throwable) {
+            // 外れていてもよい。
+        }
         try {
             WidgetPrefs.store(context).unregisterOnSharedPreferenceChangeListener(prefsListener)
         } catch (t: Throwable) {
@@ -141,6 +231,7 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
     private fun dp(value: Float): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun applyScale() {
+        contentScale = fitScale()
         for (index in 0 until childCount) {
             val child = getChildAt(index)
             child.pivotX = 0f
@@ -148,6 +239,28 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             child.scaleX = contentScale
             child.scaleY = contentScale
         }
+    }
+
+    /**
+     * v3.2-bate7: 枠の実サイズ ÷ 設計サイズ。両方に収まるほうを採る。
+     *
+     * 枠のサイズは Compose のバネで毎フレーム変わるので、描画時にくれた
+     * 倍率ではなく **いまの width / height** から作り直す。これでアニメの
+     * 途中でも子は必ず枠の中に収まり、はみ出し・縮み固まりが起きない。
+     */
+    private fun fitScale(): Float {
+        if (childDesignW <= 0 || childDesignH <= 0) return requestedScale
+        if (width <= 0 || height <= 0) return requestedScale
+        return minOf(
+            width.toFloat() / childDesignW,
+            height.toFloat() / childDesignH
+        ).coerceIn(0.01f, 4f)
+    }
+
+    /** 枠のサイズが変わったら（バネの途中も含む）、必ず倍率を合わせ直す。 */
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        applyScale()
     }
 
     /**
@@ -176,6 +289,8 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         val title: String,
         val artist: String,
         val art: Bitmap?,
+        /** v3.2-bate11: One UI 2×2 の鼻正寄りデザインか。 */
+        val stock: Boolean,
         val colorMode: String,
         val container: String,
         val artShape: String,
@@ -196,7 +311,18 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         /** v3.1-beta1: 本番と同じ寸法（余白・ジャケ写・操作列・文字サイズ）。 */
         val metrics: WidgetUpdater.Metrics,
         /** v3.1-beta1: キャンバス描画の入力（標準レイアウトでは null）。 */
-        val canvas: M3Canvas.Inputs?
+        val canvas: M3Canvas.Inputs?,
+        /** v3.2: 設定の文字色（null = 自動）。 */
+        val inkOverride: Int?,
+        /** v3.2: 歌詞（前・現在・次）。 */
+        val lyric: LyricWindow?,
+        /** v3.2: ぼかし具合の解決値。 */
+        val blurSourcePx: Int,
+        val blurRadius: Int,
+        /** v3.2: 歌詞を出す行数（2 or 3）。 */
+        val lyricRows: Int,
+        /** v3.2-bate14: 次の歌詞を出さない（M3）。 */
+        val hideNext: Boolean
     )
 
     private class Layers(
@@ -207,7 +333,9 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         val backgroundFilter: Int?,
         val glass: Bitmap?,
         /** v3.1-beta1: キャンバス描画のスタイル用の1枚。 */
-        val canvas: Bitmap? = null
+        val canvas: Bitmap? = null,
+        /** v3.2-bate11: One UI 2×2 の全面ジャケ写（角丸＋下グラデーション）。 */
+        val hero: Bitmap? = null
     )
 
     fun render(
@@ -218,12 +346,22 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         revision: Int = 0,
         saturationOverride: Int? = null,
         /** v3.1-beta4: 濃さスライダー（0..300）。100 超は色を沈めて濃くする。 */
-        densityOverride: Int? = null
+        densityOverride: Int? = null,
+        /** v3.2: ぼかし具合スライダー（0..100）。 */
+        blurOverride: Int? = null
     ) {
         if (disposed) return
-        lastRender = { render(style, index, alphaOverride, scale, revision, saturationOverride, densityOverride) }
+        lastRender = {
+            render(
+                style, index, alphaOverride, scale, revision, saturationOverride,
+                densityOverride, blurOverride
+            )
+        }
         try {
-            renderInner(style, index, alphaOverride, scale, revision, saturationOverride, densityOverride)
+            renderInner(
+                style, index, alphaOverride, scale, revision, saturationOverride,
+                densityOverride, blurOverride
+            )
         } catch (t: Throwable) {
             showError(t)
         }
@@ -236,13 +374,17 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         scale: Float,
         revision: Int,
         saturationOverride: Int?,
-        densityOverride: Int?
+        densityOverride: Int?,
+        blurOverride: Int?
     ) {
-        contentScale = scale
-        applyScale()
+        requestedScale = scale
         val spec = WidgetUpdater.previewSpec(context, style, index)
         val designW = dp(spec.widthDp)
         val designH = dp(spec.heightDp)
+        // v3.2-bate7: 描画時点の設計サイズを覚えておき、倍率は実サイズから決める。
+        childDesignW = designW
+        childDesignH = designH
+        applyScale()
 
         val m3 = style == WidgetUpdater.Style.M3
         val twoRows = spec.heightDp >= 120f
@@ -251,9 +393,17 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         val title = NowPlaying.title.ifBlank { context.getString(R.string.preview_sample_title) }
         val artist = NowPlaying.artist.ifBlank { context.getString(R.string.preview_sample_artist) }
         val surface = WidgetUpdater.surfaceSize(spec.widthDp, spec.heightDp, spec.capsule, m3)
+        // v3.2-bate14: M3 も One UI 2×2 と同じく現在の行だけ（次の歌詞は出さない）。
+        val lyricRows = if (m3) 2 else 1
+        val lyric = if (twoRows && WidgetPrefs.showLyrics(context)) {
+            LyricsRepository.currentWindow(context, lyricRows)
+        } else {
+            null
+        }
         val alpha = if (m3) 255 else (alphaOverride ?: WidgetPrefs.bgImageAlpha(context))
         val densityPercent = if (m3) 100 else (densityOverride ?: WidgetPrefs.alphaPercent(context))
         val saturationPercent = saturationOverride ?: WidgetPrefs.bgSaturationPercent(context)
+        val blurPercent = blurOverride ?: WidgetPrefs.blurPercent(context)
 
         val container = WidgetPrefs.m3Container(context)
         val lines = WidgetPrefs.titleLines(context)
@@ -269,7 +419,9 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         val variant = WidgetUpdater.Variant(
             spec.widthDp, spec.heightDp, spec.layout, spec.capsule, spec.titleSp
         )
-        val metrics = WidgetUpdater.metrics(variant, m3, lines, container, showArtist)
+        val metrics = WidgetUpdater.metrics(
+            variant, m3, lines, container, showArtist, lyrics = lyric != null
+        )
         val canvas = if (m3 && M3Design.isCanvas(design, !twoRows)) {
             WidgetUpdater.canvasInputs(
                 context, variant, design, palette!!, title, artist, showArtist, lines
@@ -299,8 +451,10 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             append('|').append(WidgetPrefs.m3ManualColor(context))
             append('|').append(metrics.artDp).append(metrics.controlsDp).append(metrics.playDp)
             append('|').append(metrics.paddingDp).append(metrics.titleSp)
-            // v3.1.3: 更新の有無が変わったらプレビューも作り直す（ドットの出し入れ）。
-            append('|').append(UpdateState.hasUpdate(context))
+            // v3.2: 文字色・ぼかし具合・歌詞もプレビューの再描画条件に含める。
+            append('|').append(WidgetPrefs.textInk(context))
+            append('|').append(blurPercent)
+            append('|').append(lyric?.prev).append(lyric?.current).append(lyric?.next)
         }
         if (signature == lastSignature && childCount > 0) {
             applyScale()
@@ -308,6 +462,7 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         }
         lastSignature = signature
         lastNowPlayingKey = nowPlayingKey()
+        lastLyricKey = lyricLineKey()
 
         val inputs = Inputs(
             m3 = m3,
@@ -319,6 +474,7 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             title = title,
             artist = artist,
             art = art,
+            stock = !m3 && twoRows && spec.widthDp < 200f,
             colorMode = colorMode,
             container = container,
             artShape = if (m3) WidgetPrefs.m3ArtShape(context) else M3Style.ART_CIRCLE,
@@ -335,7 +491,13 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             progress = NowPlaying.progressFraction(),
             design = design,
             metrics = metrics,
-            canvas = canvas
+            canvas = canvas,
+            inkOverride = WidgetPrefs.forcedInk(context),
+            lyric = lyric,
+            blurSourcePx = WidgetPrefs.blurSourcePx(blurPercent),
+            blurRadius = WidgetPrefs.blurRadius(blurPercent),
+            lyricRows = lyricRows,
+            hideNext = m3
         )
 
         val app = context.applicationContext
@@ -443,27 +605,58 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         val albumMode = !i.m3 && i.bgMode == WidgetPrefs.BG_ALBUM
         val glass = if (i.m3) null else GlassStyle.surface(context, i.art)
         val surfaceOn = if (albumMode) i.alpha > 0 else glass != null && i.alpha > 0
-        var ink = when {
+        var ink = i.inkOverride ?: when {
             albumMode -> 0xFFFFFFFF.toInt()
             palette != null -> palette.onSurface
             surfaceOn -> glass!!.onBase
             else -> 0xFFFFFFFF.toInt()
+        }
+        // v3.2-bate11: One UI 2×2 は、幕の色と文字色を本番と同じ基準で決める。
+        val darkScrim = when (WidgetPrefs.textInk(context)) {
+            WidgetPrefs.INK_BLACK -> false
+            WidgetPrefs.INK_WHITE -> true
+            else -> glass?.darkSurface ?: true
+        }
+        if (i.stock) {
+            ink = i.inkOverride ?: if (darkScrim) 0xFFFFFFFF.toInt() else WidgetUpdater.STOCK_INK_DARK
         }
 
         var background: Bitmap? = null
         var backgroundRes = 0
         var backgroundFilter: Int? = null
         var glassBitmap: Bitmap? = null
+        var hero: Bitmap? = null
 
         when {
+            // v3.2-bate11: 全面ジャケ写＋下グラデーションを1枚に。
+            i.stock -> {
+                backgroundRes = WidgetPrefs.bgDrawable(i.spec.capsule)
+                backgroundFilter = glass?.base ?: context.getColor(R.color.widget_bg_base)
+                if (i.art != null) {
+                    hero = WidgetBackground.stockHero(
+                        widthDp = i.spec.widthDp,
+                        heightDp = i.spec.heightDp,
+                        radiusDp = WidgetUpdater.TWO_ROW_RADIUS_DP,
+                        shape = WidgetPrefs.oneUiShape(context),
+                        art = i.art,
+                        saturation = i.saturation,
+                        tint = if (darkScrim) 0x000000 else 0xFFFFFF,
+                        tintAlpha = if (darkScrim) 0xE6 else 0xD9,
+                        rim = WidgetUpdater.oneUiRimEnabled(context)
+                    )
+                }
+            }
+
             albumMode -> {
                 if (i.art != null) {
                     background = WidgetBackground.albumBlur(
                         i.surfaceW, i.surfaceH,
-                        if (i.twoRows) 36f else null,
+                        if (i.twoRows) WidgetUpdater.TWO_ROW_RADIUS_DP else null,
                         i.art,
-                        scrim = 0x12000000 or (WidgetPrefs.densityScrim(i.density) shl 24),
-                        saturation = i.saturation
+                        scrim = 0x0C000000 or (WidgetPrefs.densityScrim(i.density) shl 24),
+                        saturation = i.saturation,
+                        sourcePx = i.blurSourcePx,
+                        radius = i.blurRadius
                     )
                 } else {
                     backgroundRes = WidgetPrefs.bgDrawable(i.spec.capsule)
@@ -484,7 +677,10 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
                         context, variant, i.design, palette!!,
                         i.title, i.artist, i.showArtist, i.lines, source
                     )
-                    background = M3Canvas.surfaceBitmap(context, canvasInputs, 2f)
+                    background = M3Canvas.surfaceBitmapCached(
+                        context, canvasInputs,
+                        M3Canvas.surfaceScale(i.spec.widthDp, i.spec.heightDp)
+                    )
                     // 写真やグラデの上では、文字色も面に合わせて決める（白など）。
                     ink = M3Canvas.inkColor(canvasInputs)
                 } else {
@@ -499,11 +695,11 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             }
         }
 
-        if (!i.m3 && (albumMode || (glass?.glass == true && i.alpha > 0))) {
+        if (!i.m3 && !i.stock && (albumMode || (glass?.glass == true && i.alpha > 0))) {
             glassBitmap = WidgetBackground.glass(
                 i.surfaceW,
                 i.surfaceH,
-                if (i.twoRows) 36f else null,
+                if (i.twoRows) WidgetUpdater.TWO_ROW_RADIUS_DP else null,
                 if (albumMode) true else glass!!.darkSurface,
                 WidgetPrefs.glassRim(context),
                 milk = if (albumMode) 0x0FFFFFFF else null
@@ -516,7 +712,8 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             background = background,
             backgroundRes = backgroundRes,
             backgroundFilter = backgroundFilter,
-            glass = glassBitmap
+            glass = glassBitmap,
+            hero = hero
         )
     }
 
@@ -653,14 +850,36 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         val artistHalo = view.findViewById<TextView>(R.id.widget_artist_halo)
         // v3.1-beta9: 曲名の横に並べるレイアウトでは、本番と同じ 45% の上限を入れる。
         if (metrics.artistInline) {
+            // v3.2-bate3: 本番（bind）と同じ引数で幅を出す。以前は startExtra / endPadding
+            // を渡していなかったため、カプセルの丸みや右の余白を引かず、プレビュー
+            // だけ曲名が長く出て本番と折り返し位置がずれていた。
             val maxPx = dp(
                 WidgetUpdater.inlineArtistMaxDp(
                     i.spec.widthDp, i.spec.heightDp >= 120f, i.m3,
-                    metrics.artDp, metrics.paddingDp
+                    metrics.artDp, metrics.paddingDp,
+                    metrics.startExtraDp, metrics.endPaddingDp
                 )
             )
             artist?.maxWidth = maxPx
             artistHalo?.maxWidth = maxPx
+            // 曲名の幅も本番と同じ計算にする（アーティスト名の実測幅は近似）。
+            val titleMaxPx = dp(
+                WidgetUpdater.inlineTitleMaxDp(
+                    i.spec.widthDp, i.spec.heightDp >= 120f, i.m3,
+                    metrics.artDp, metrics.paddingDp,
+                    metrics.startExtraDp, metrics.endPaddingDp,
+                    maxPx.toFloat() / resources.displayMetrics.density, metrics.showArtist
+                )
+            )
+            title?.maxWidth = titleMaxPx
+            haloView?.maxWidth = titleMaxPx
+        }
+        // v3.2-bate3: 2×2 の曲名行の左右余白も本番と同じにする（枠の角丸対策）。
+        if (i.m3 && i.twoRows && i.spec.widthDp < 200f) {
+            val extra = dp(WidgetUpdater.m3SquareTextInsetDp(i.container))
+            if (extra > 0) {
+                view.findViewById<View>(R.id.widget_title_row)?.setPadding(extra, 0, extra, 0)
+            }
         }
         if (artist != null) {
             val halo = layers.ink == 0xFFFFFFFF.toInt()
@@ -682,7 +901,14 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         }
 
         val artView = view.findViewById<ImageView>(R.id.widget_art)
-        if (i.art != null) {
+        if (i.stock) {
+            if (layers.hero != null) {
+                artView?.visibility = View.VISIBLE
+                artView?.setImageBitmap(layers.hero)
+            } else {
+                artView?.visibility = View.GONE
+            }
+        } else if (i.art != null) {
             artView?.setImageBitmap(
                 WidgetUpdater.shaped(i.art, i.artShape, WidgetUpdater.artPixelSize(metrics.artDp))
             )
@@ -691,7 +917,24 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         }
 
         val playView = view.findViewById<ImageView>(R.id.widget_play)
-        if (i.m3 && layers.palette != null) {
+        if (i.stock) {
+            // v3.2-bate11: 白丸の中の ▶ / ⏸（本番と同じ）。
+            val circle = if (layers.ink == 0xFFFFFFFF.toInt()) 0xFFFFFFFF.toInt()
+            else WidgetUpdater.STOCK_INK_DARK
+            val glyph = if (layers.ink == 0xFFFFFFFF.toInt()) WidgetUpdater.STOCK_INK_DARK
+            else 0xFFFFFFFF.toInt()
+            val icon = if (i.playing) R.drawable.ic_m3_pause else R.drawable.ic_m3_play
+            playView?.setImageBitmap(
+                M3Fab.bitmap(context, M3Style.BUTTON_CIRCLE, circle, icon, glyph)
+            )
+            playView?.colorFilter = null
+            val prev = view.findViewById<ImageView>(R.id.widget_prev)
+            val next = view.findViewById<ImageView>(R.id.widget_next)
+            prev?.setImageResource(R.drawable.ic_previous)
+            next?.setImageResource(R.drawable.ic_next)
+            prev?.setColorFilter(layers.ink)
+            next?.setColorFilter(layers.ink)
+        } else if (i.m3 && layers.palette != null) {
             val icon = if (i.playing) R.drawable.ic_m3_pause else R.drawable.ic_m3_play
             playView?.setImageBitmap(
                 M3Fab.bitmap(
@@ -720,31 +963,56 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         }
 
         bindProgressBitmap(view, i, i.progress, layers.ink, layers.palette)
+        bindLyricBlock(view, i, layers.ink)
         view.findViewById<View>(R.id.widget_root)?.isClickable = false
-        // v3.1.3: 更新ありのドット（本番と同じ判定。プレビューでは押せない）。
-        view.findViewById<View>(R.id.widget_update_dot)?.visibility =
-            if (UpdateState.hasUpdate(context)) View.VISIBLE else View.GONE
+    }
+
+    /** v3.2: プレビューにも本番と同じ歌詞3行を出す（2行以上のサイズのみ）。 */
+    private fun bindLyricBlock(view: View, i: Inputs, ink: Int) {
+        val block = view.findViewById<View>(R.id.widget_lyric_block) ?: return
+        val window = i.lyric
+        val shown = i.twoRows && window != null && !window.isEmpty
+        block.visibility = if (shown) View.VISIBLE else View.GONE
+        if (!shown || window == null) return
+        val other = (ink and 0x00FFFFFF) or (0x8F shl 24)
+        // v3.2-bate9: 本番（WidgetUpdater.bindLyrics）と同じ文字サイズ。
+        // v3.2-bate15: 2×2（stock / M3 の hideNext）は現在行を 12.5sp にする。
+        // 計算は WidgetUpdater.lyricSizesFor 1か所に集約し、プレビューと本番を一致させる。
+        val (nowSp, otherSp) = WidgetUpdater.lyricSizesFor(i.spec.widthDp, i.stock, i.hideNext)
+        view.findViewById<TextView>(R.id.widget_lyric_prev)?.apply {
+            text = window.prev
+            setTextColor(other)
+            textSize = otherSp
+            visibility = if (window.prev.isBlank()) View.GONE else View.VISIBLE
+        }
+        view.findViewById<TextView>(R.id.widget_lyric_now)?.apply {
+            text = window.current
+            setTextColor(ink)
+            textSize = nowSp
+        }
+        view.findViewById<TextView>(R.id.widget_lyric_next)?.apply {
+            text = window.next
+            setTextColor(other)
+            textSize = otherSp
+            // v3.2-bate14: M3 は本番（bindLyrics の hideNext）と同じく出さない。
+            visibility = if (i.hideNext || window.next.isBlank()) View.GONE else View.VISIBLE
+        }
     }
 
     /** キャンバス描画のスタイルでも、当たり判定の位置を本番と同じにする。 */
     private fun applyCanvasHits(view: View, i: Inputs) {
         val canvasInputs = i.canvas ?: return
         val hits = M3Canvas.hits(canvasInputs)
-        val wrappers = mapOf(
-            M3Canvas.ACTION_PREV to R.id.widget_hit_wrap_prev,
-            M3Canvas.ACTION_TOGGLE to R.id.widget_hit_wrap_play,
-            M3Canvas.ACTION_NEXT to R.id.widget_hit_wrap_next,
-            M3Canvas.ACTION_UPDATE to R.id.widget_hit_wrap_update
+        val wrappers = intArrayOf(
+            R.id.widget_hit_wrap_prev, R.id.widget_hit_wrap_play, R.id.widget_hit_wrap_next
         )
-        for (hit in hits) {
-            val id = wrappers[hit.action] ?: continue
-            val wrapper = view.findViewById<View>(id) ?: continue
+        hits.forEachIndexed { index, hit ->
+            val wrapper = view.findViewById<View>(wrappers[index]) ?: return@forEachIndexed
             wrapper.setPadding(
                 dp(hit.left), dp(hit.top),
                 (i.designW - dp(hit.right)).coerceAtLeast(0),
                 (i.designH - dp(hit.bottom)).coerceAtLeast(0)
             )
-            if (hit.action == M3Canvas.ACTION_UPDATE) wrapper.visibility = View.VISIBLE
         }
     }
 
@@ -770,6 +1038,13 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             }
             return
         }
+        // v3.2-bate3: 本番と同じく、2行の円形 1 / レコードは底辺の直線バーを出さない。
+        // 以前はプレビューだけバーが残り、実機と見え方が違っていた。
+        val design = M3Design.normalize(i.design)
+        if (i.twoRows && (design == M3Design.CIRCLE || design == M3Design.VINYL)) {
+            progressView.visibility = View.GONE
+            return
+        }
         if (i.showProgress && fraction >= 0f) {
             val m3 = i.m3
             val track = if (m3) (ink and 0x00FFFFFF) or (0x38 shl 24)
@@ -792,7 +1067,7 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
                                 else -> 28f
                             }
                         } else {
-                            if (i.spec.capsule) i.spec.heightDp / 2f else 36f
+                            if (i.spec.capsule) i.spec.heightDp / 2f else WidgetUpdater.TWO_ROW_RADIUS_DP
                         }
                     )
                 )

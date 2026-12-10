@@ -52,6 +52,9 @@ object AlbumColors {
     private var vividSource: Bitmap? = null
     private var vividValue: Vivid? = null
 
+    // v3.2-bate3: 本番の更新（ワーカー）とプレビュー（別スレッド）が同じ
+    // キャッシュを触るため、抽出結果が混ざらないようロックする。
+    @Synchronized
     fun vivid(art: Bitmap?): Vivid? {
         if (art == null) return null
         if (cachedVividFor === art) return cachedVivid
@@ -140,6 +143,7 @@ object AlbumColors {
         return if (d > 180f) 360f - d else d
     }
 
+    @Synchronized
     fun palette(art: Bitmap?): M3Style.Palette? {
         if (art == null) return null
         if (cachedSource === art) return cachedPalette
@@ -170,6 +174,7 @@ object AlbumColors {
      */
 
     /** Dominant hue in degrees, or null when the cover has no usable colour. */
+    @Synchronized
     fun dominantHue(art: Bitmap?): Float? {
         if (art == null || art.width <= 0 || art.height <= 0) return null
         val small = if (art.width > 24 || art.height > 24) {
