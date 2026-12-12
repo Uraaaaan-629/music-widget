@@ -48,6 +48,17 @@ object UpdateNotice {
         if (lastSeen >= current) return false
         return lastSeen > 0 || hasStoredSettings
     }
+
+    /**
+     * v3.2.1（追加レビュー）: 「この版を見た」の基準値を書き込むべきか。
+     *
+     * 新規インストールの初回起動では [shouldShow] が false（設定がまだ無い）
+     * なので、ここで基準値を書かないと、2回目の起動では設定ができていて
+     * `lastSeen == 0` のまま「更新しました」が誤って出る。初回起動の版を
+     * 「見た」として残し、新規インストールでは出さない。
+     */
+    fun shouldRecordBaseline(lastSeen: Int, current: Int, hasStoredSettings: Boolean): Boolean =
+        lastSeen == 0 && current > 0 && !shouldShow(lastSeen, current, hasStoredSettings)
 }
 
 /** 起動したときに一度だけ出すダイアログ。AppRoot から呼ぶ。 */
@@ -58,15 +69,16 @@ fun UpdateNoticeDialog() {
 
     LaunchedEffect(Unit) {
         val last = WidgetPrefs.lastSeenVersionCode(context)
-        if (UpdateNotice.shouldShow(
-                last,
-                BuildConfig.VERSION_CODE,
-                WidgetPrefs.hasStoredSettings(context)
-            )
-        ) {
+        val current = BuildConfig.VERSION_CODE
+        val hasSettings = WidgetPrefs.hasStoredSettings(context)
+        if (UpdateNotice.shouldShow(last, current, hasSettings)) {
             show = true
             // 出した時点で「見た」として保存する（同じ版では二度と出さない）。
-            WidgetPrefs.setLastSeenVersionCode(context, BuildConfig.VERSION_CODE)
+            WidgetPrefs.setLastSeenVersionCode(context, current)
+        } else if (UpdateNotice.shouldRecordBaseline(last, current, hasSettings)) {
+            // v3.2.1: 新規インストールの初回起動。この版を基準にして、次の起動で
+            // 「更新しました」が誤って出ないようにする。
+            WidgetPrefs.setLastSeenVersionCode(context, current)
         }
     }
 
@@ -83,8 +95,9 @@ fun UpdateNoticeDialog() {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 // v3.2: update_dialog_body は空（表示しない）。変更点だけを出す。
+                // v3.2.1: 今回の変更点（update_321_changes）を出す。
                 Text(
-                    BoldText.annotated(stringRes(R.string.update_32_changes)),
+                    BoldText.annotated(stringRes(R.string.update_321_changes)),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )

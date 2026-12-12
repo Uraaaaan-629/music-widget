@@ -93,7 +93,7 @@ object NowPlaying {
      * 保存してしまう（Music Now の1位ジャケ写ズレの原因）。
      */
     @Volatile
-    private var artTrackKey: String? = null
+    internal var artTrackKey: String? = null
 
     /** 曲を見分けるキー（保存側の songKey と同じ作り）。 */
     internal fun trackKey(title: String, artist: String): String =
@@ -250,6 +250,9 @@ object NowPlaying {
     fun reset() {
         clear()
         artToken++
+        // v3.2.1（追加レビュー）: 古い Application への参照も捨てる
+        // （テストや作り直しで、別の Context のファイルに書かないように）。
+        appContext = null
         packageName = APPLE_MUSIC_PACKAGE
         title = ""
         artist = ""
@@ -314,7 +317,9 @@ object NowPlaying {
         }
         // v2.1-beta3.0.4: プロセスが終わってもウィジェットに曲名・ジャケ写が
         // 残るように、最後の曲をディスクにも書いておく。
-        appContext?.let { LastTrack.save(it, title, artist, albumArt) }
+        // v3.2.1（追加レビュー）: グレース中に残している「前の曲の絵」を、
+        // 新しい曲のジャケ写として保存しない（[albumArtFor] はその曲の絵だけを返す）。
+        appContext?.let { LastTrack.save(it, title, artist, albumArtFor(title, artist)) }
         // v2.0-beta3: ジャケ写が届いた瞬間に、One UI の各サイズぶんの
         // 「ジャケ写ぼかし」を裏のスレッドで先に作っておく。ウィジェットが
         // 描くころにはキャッシュに当たるので、曲送りの背景が遅れない。

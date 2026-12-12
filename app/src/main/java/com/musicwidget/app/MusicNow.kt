@@ -77,6 +77,85 @@ object MusicNowRepository {
 
     private val lock = Any()
 
+    // ------------------------------------------------------- v3.2.1 メモリ上の集計 --
+
+    /**
+     * v3.2.1（最終レビュー）: 集計はメモリ上で更新し、全履歴の JSON 書き出しは
+     * [SAVE_INTERVAL_MS]（5秒）ごとにまとめる。
+     *
+     * 以前は 1秒ごとの [addSeconds] が、毎回すべての月の JSON を読み直して
+     * 書き直していた（月が増えるほど1秒ごとの負荷が増える）。
+     * メモリ上の値を正とし、曲の切り替え・一時停止・停止・セッション終了・
+     * アプリ内リセットでは [flush] で必ず書き出す。
+     */
+    private var cachedMonths: LinkedHashMap<String, MonthData>? = null
+
+    /** キャッシュを読んだときの、保存されていた JSON（外から書き換わったかの判定）。 */
+    private var cachedRaw: String? = null
+
+    /** メモリ上に、まだ書き出していない変更があるか。 */
+    private var dirty = false
+
+    /** 最後に書き出した時刻（[addSeconds] などが渡す nowMs 基準）。 */
+    private var lastPersistAt = 0L
+
+    /**
+     * v3.2.1（追加レビュー）: 「最後に集計した月」（[KEY_LAST_ACTIVE_MONTH]）の
+     * メモリ上の値。月が変わったときだけ保存するためのもの。
+     */
+    private var lastActiveMonth: String? = null
+
+    /**
+     * 月が変わったとき（未保存・現在月と違うとき）だけ [KEY_LAST_ACTIVE_MONTH] を書く。
+     *
+     * 以前は [addSeconds] が毎秒書いていた（1秒ごとの SharedPreferences 書き込み）。
+     * 月の記録に必要なのは「最後に集計した月」が変わった瞬間だけなので、
+     * メモリ上の値と比べて不要な書き込みをしない。
+     */
+    private fun rememberActiveMonth(context: Context, nowMs: Long) {
+        val key = monthKey(nowMs)
+        if (lastActiveMonth == key) return
+        val stored = try {
+            prefs(context).getString(KEY_LAST_ACTIVE_MONTH, null)
+        } catch (t: Throwable) {
+            null
+        }
+        if (stored != key) {
+            prefs(context).edit().putString(KEY_LAST_ACTIVE_MONTH, key).apply()
+        }
+        lastActiveMonth = key
+    }
+
+    /**
+     * いまの集計。外から JSON が書き換わっていたら（テスト・別プロセス）読み直す。
+     * そうでなければ、未保存のメモリ上の値を返す。
+     */
+    private fun storedMonths(context: Context): LinkedHashMap<String, MonthData> {
+        val raw = try {
+            prefs(context).getString(KEY_MONTHS, null)
+        } catch (t: Throwable) {
+            null
+        }
+        val cached = cachedMonths
+        if (cached != null && raw == cachedRaw) return cached
+        val loaded = readMonths(context)
+        cachedMonths = loaded
+        cachedRaw = raw
+        dirty = false
+        return loaded
+    }
+
+    /** メモリ上の集計を保存する。上限の間隔を見て、必要なら書く。 */
+    private fun persist(context: Context, nowMs: Long, force: Boolean) {
+        if (!dirty) {
+            if (force) rememberActiveMonth(context, nowMs)
+            return
+        }
+        if (!force && nowMs >= lastPersistAt && nowMs - lastPersistAt < SAVE_INTERVAL_MS) return
+        val months = cachedMonths ?: return
+        writeMonths(context, months, nowMs)
+    }
+
     // ------------------------------------------------------------ 再生セッション --
 
     /** いま数えている曲のキー（曲名｜アーティスト｜長さ）。 */
@@ -214,7 +293,7 @@ object MusicNowRepository {
 
     /** 表示できる期間の一覧（保存済みの月＋公開済みの年）。新しい順。 */
     fun periods(context: Context, now: Calendar = Calendar.getInstance()): List<PeriodLabel> {
-        val months = synchronized(lock) { readMonths(context) }.keys.sortedDescending()
+        val months = synchronized(lock) { storedMonths(context) }.keys.sortedDescending()
         val currentKey = monthKey(now.timeInMillis)
         val allMonths = (months + currentKey).distinct().sortedDescending()
         val out = mutableListOf<PeriodLabel>()
@@ -502,7 +581,7 @@ object MusicNowRepository {
         nowMs: Long
     ) {
         val key = monthKey(nowMs)
-        val months = readMonths(context)
+        val months = storedMonths(context)
         val month = months.getOrPut(key) { MonthData() }
         val song = month.songs.getOrPut(songKey(title, artist)) {
             SongData(title = title, artist = artist)
@@ -539,8 +618,11 @@ object MusicNowRepository {
             val oldest = month.days.keys.minOrNull() ?: break
             month.days.remove(oldest)
         }
-        writeMonths(context, months)
-        prefs(context).edit().putString(KEY_LAST_ACTIVE_MONTH, key).apply()
+        // v3.2.1: 毎秒は書かない。5秒ごと、または flush（曲送り・停止など）で書く。
+        dirty = true
+        persist(context, nowMs, force = false)
+        // v3.2.1（追加レビュー）: 「最後に集計した月」は月が変わったときだけ保存する。
+        rememberActiveMonth(context, nowMs)
     }
 
     /**
@@ -558,7 +640,7 @@ object MusicNowRepository {
 
     /** 指定した期間の集計。保存が無ければ空。 */
     fun snapshot(context: Context, period: Period): MonthSnapshot = synchronized(lock) {
-        val months = readMonths(context)
+        val months = storedMonths(context)
         when (period) {
             is Period.Month -> snapshotOf(period.key, listOfNotNull(months[period.key]))
             is Period.Year -> {
@@ -626,7 +708,7 @@ object MusicNowRepository {
      * 保存されている月のキーを返す。
      */
     fun archivedMonths(context: Context): List<String> = synchronized(lock) {
-        readMonths(context).keys.sorted()
+        storedMonths(context).keys.sorted()
     }
 
     /** いまのセッションの状態（テスト用）。 */
@@ -641,8 +723,13 @@ object MusicNowRepository {
      * 確かめる（1秒ごとに呼ばれても軽い）。
      */
     fun hasStoredData(context: Context): Boolean = try {
-        val raw = prefs(context).getString(KEY_MONTHS, null)
-        raw != null && raw.length > 24 && raw.contains("\"months\"") && raw.contains("\"seconds\"")
+        if (dirty) {
+            true
+        } else {
+            val raw = prefs(context).getString(KEY_MONTHS, null)
+            raw != null && raw.length > 24 && raw.contains("\"months\"") &&
+                raw.contains("\"seconds\"")
+        }
     } catch (t: Throwable) {
         false
     }
@@ -667,7 +754,7 @@ object MusicNowRepository {
 
     /** v3.2: その曲の1秒未満の端数（ms）。保存が無ければ 0。 */
     private fun carryMsOf(context: Context, key: String): Long =
-        readMonths(context).values.firstNotNullOfOrNull { it.songs[key]?.carryMs } ?: 0L
+        storedMonths(context).values.firstNotNullOfOrNull { it.songs[key]?.carryMs } ?: 0L
 
     /**
      * v3.2: 1秒未満の端数を、その曲の持ち越しとして書き戻す。
@@ -676,20 +763,29 @@ object MusicNowRepository {
      */
     private fun storeCarry(context: Context, key: String, carryMs: Long) {
         carryMsBySong[key] = carryMs.coerceIn(0L, 999L)
-        val months = readMonths(context)
+        val months = storedMonths(context)
         var changed = false
         for (month in months.values) {
             val song = month.songs[key] ?: continue
             song.carryMs = carryMs.coerceIn(0L, 999L)
             changed = true
         }
-        if (changed) writeMonths(context, months)
+        if (changed) {
+            dirty = true
+            persist(context, System.currentTimeMillis(), force = true)
+        }
     }
 
     /** すべての保存を消す（アプリの「リセット」用）。 */
     fun clear(context: Context) {
         synchronized(lock) {
             prefs(context).edit().clear().apply()
+            cachedMonths = null
+            cachedRaw = null
+            dirty = false
+            lastPersistAt = 0L
+            lastSaveAt.set(0L)
+            lastActiveMonth = null
             resetSessionForTest()
         }
     }
@@ -700,18 +796,22 @@ object MusicNowRepository {
         val last = lastSaveAt.get()
         if (!force && nowMs - last < SAVE_INTERVAL_MS) return
         lastSaveAt.set(nowMs)
-        prefs(context).edit()
-            .putString(KEY_LAST_ACTIVE_MONTH, monthKey(nowMs))
-            .apply()
+        // v3.2.1: 一時停止・停止（force）では、未保存の集計も必ず書き出す。
+        persist(context, nowMs, force)
+        rememberActiveMonth(context, nowMs)
     }
 
-    /** いまのメモリ上の集計を書き出す（曲の切り替わり・一時停止・画面を閉じるとき）。 */
+    /**
+     * いまのメモリ上の集計を書き出す。
+     *
+     * 曲の切り替わり・一時停止・停止・セッション終了・アプリ内リセットで呼ぶ。
+     * 強制終了されたときに失うのは、最後の書き出しからの最大 [SAVE_INTERVAL_MS]。
+     */
     fun flush(context: Context) {
         synchronized(lock) {
-            // addSeconds が毎回 writeMonths しているので、ここでは時刻だけ残す。
-            prefs(context).edit()
-                .putString(KEY_LAST_ACTIVE_MONTH, monthKey())
-                .apply()
+            val now = System.currentTimeMillis()
+            persist(context, now, force = true)
+            rememberActiveMonth(context, now)
         }
     }
 
@@ -810,7 +910,11 @@ object MusicNowRepository {
         return out
     }
 
-    private fun writeMonths(context: Context, months: LinkedHashMap<String, MonthData>) {
+    private fun writeMonths(
+        context: Context,
+        months: LinkedHashMap<String, MonthData>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
         try {
             val root = JSONObject()
             root.put("v", FORMAT_VERSION)
@@ -850,7 +954,13 @@ object MusicNowRepository {
                 obj.put(key, month)
             }
             root.put("months", obj)
-            prefs(context).edit().putString(KEY_MONTHS, root.toString()).apply()
+            val json = root.toString()
+            prefs(context).edit().putString(KEY_MONTHS, json).apply()
+            // v3.2.1: 書いた内容を、キャッシュの「保存済み」として覚える。
+            cachedMonths = months
+            cachedRaw = json
+            dirty = false
+            lastPersistAt = nowMs
         } catch (t: Throwable) {
             Log.i(TAG, "could not save: ${t.javaClass.simpleName}")
         }
@@ -888,7 +998,7 @@ object MusicNowRepository {
     ): List<DayStat> = synchronized(lock) {
         val count = days.coerceIn(1, 31)
         val byDay = HashMap<String, Long>()
-        for (month in readMonths(context).values) {
+        for (month in storedMonths(context).values) {
             for ((day, seconds) in month.days) {
                 byDay[day] = (byDay[day] ?: 0L) + seconds
             }
@@ -913,7 +1023,7 @@ object MusicNowRepository {
      */
     fun resetMonth(context: Context, month: String) {
         synchronized(lock) {
-            val months = readMonths(context)
+            val months = storedMonths(context)
             if (months.remove(month) != null) writeMonths(context, months)
             if (month == monthKey()) {
                 sessionSeconds = 0L
@@ -928,7 +1038,7 @@ object MusicNowRepository {
         when (period) {
             is Period.Month -> resetMonth(context, period.key)
             is Period.Year -> synchronized(lock) {
-                val months = readMonths(context)
+                val months = storedMonths(context)
                 val targets = months.keys.filter { yearOf(it) == period.year }
                 if (targets.isEmpty()) return
                 for (key in targets) months.remove(key)

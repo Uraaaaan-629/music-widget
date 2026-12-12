@@ -56,8 +56,10 @@ class CrashActivity : Activity() {
         // まず画面を出す。中身の読み込みで落ちても白い画面は残るように。
         // v3.2: 外部入力（Intent Extra と保存ファイル）は長さに上限を設けて
         // 画面に出す（異常に大きいテキストで固まらない）。
-        body = (intent?.getStringExtra(EXTRA_TEXT)
-            ?: CrashStore.read(this)
+        // v3.2.1: ファイルは最初から上限つきで読む（`take()` の前に全体を
+        // 読み込まない）。Intent の本文も同じ上限で切る。
+        body = (intent?.getStringExtra(EXTRA_TEXT)?.take(SafeInput.MAX_CRASH_CHARS)
+            ?: CrashStore.read(this, SafeInput.MAX_CRASH_CHARS)
             ?: "エラー内容を読み取れませんでした。")
             .take(SafeInput.MAX_CRASH_CHARS)
         CrashStore.markSeen(this)

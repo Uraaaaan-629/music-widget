@@ -38,6 +38,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
@@ -253,7 +256,8 @@ enum class SheetBadge(val bg: Long, val ink: Long) {
     Privacy(0xFFD9EDE6, 0xFF10453A), // 淡いミント — プライバシーポリシー（v3.1.1）
     Updates(0xFFE8E4D3, 0xFF413B1D), // 淡いサンド — 更新履歴（v3.1.1）
     Inquiry(0xFFD6EAF7, 0xFF0E3550), // 淡い水色 — バグ報告・お問い合わせ（v3.1.4 移植）
-    Update(0xFFFFE2C2, 0xFF6B3400) // v3.2: 淡いアンバー — 更新があります
+    Update(0xFFFFE2C2, 0xFF6B3400), // v3.2: 淡いアンバー — 更新があります
+    Lab(0xFFE5E0F6, 0xFF2E2160) // v3.2.1: 淡いラベンダー — ラボ（試験的な機能）
 }
 
 /**
@@ -375,6 +379,7 @@ fun SettingsScreen(state: AppState, route: Route) {
         Route.MISC -> stringRes(R.string.misc_title)
         Route.PRIVACY -> stringRes(R.string.privacy_title)
         Route.UPDATES -> stringRes(R.string.updates_title)
+        Route.LAB -> stringRes(R.string.lab_title)
         Route.RESET -> stringRes(R.string.reset_title)
         Route.MAIN -> stringRes(R.string.settings_title)
     }
@@ -394,6 +399,7 @@ fun SettingsScreen(state: AppState, route: Route) {
             Route.MISC -> MiscDetail(state)
             Route.PRIVACY -> PrivacyDetail()
             Route.UPDATES -> UpdatesDetail()
+            Route.LAB -> LabDetail(state)
             Route.RESET -> ResetDetail(state)
             Route.MAIN -> Unit
         }
@@ -442,69 +448,249 @@ private fun ThemeDetail(state: AppState) {
 
     if (look.themeColor == AppTheme.COLOR_CUSTOM) {
         val rgb = look.rgb
-        var r by remember(rgb) { mutableIntStateOf(rgb.getOrElse(0) { 10 }) }
-        var g by remember(rgb) { mutableIntStateOf(rgb.getOrElse(1) { 124 }) }
-        var b by remember(rgb) { mutableIntStateOf(rgb.getOrElse(2) { 255 }) }
+        val initial = ColorMath.argb(
+            rgb.getOrElse(0) { 10 },
+            rgb.getOrElse(1) { 124 },
+            rgb.getOrElse(2) { 255 }
+        )
 
         SectionLabel(stringRes(R.string.theme_custom_rgb))
         Surface(
             shape = RoundedCornerShape(26.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp)) {
-                RgbSlider(
-                    label = stringRes(R.string.rgb_r),
-                    value = r
-                ) {
-                    r = it
-                    state.setCustomRgb(r, g, b)
-                }
-                RgbSlider(
-                    label = stringRes(R.string.rgb_g),
-                    value = g
-                ) {
-                    g = it
-                    state.setCustomRgb(r, g, b)
-                }
-                RgbSlider(
-                    label = stringRes(R.string.rgb_b),
-                    value = b
-                ) {
-                    b = it
-                    state.setCustomRgb(r, g, b)
-                }
+            CustomColorPicker(
+                initial = initial,
+                onChange = { argb ->
+                    state.setCustomRgb(
+                        ColorMath.red(argb),
+                        ColorMath.green(argb),
+                        ColorMath.blue(argb)
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 12.dp)
+            )
+        }
+    }
+}
 
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Color(r, g, b))
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        String.format("#%02X%02X%02X", r, g, b),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        stringRes(R.string.rgb_live_hint),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+// ------------------------------------------------- v3.2.1 カスタムカラー --
+
+/**
+ * v3.2.1: カスタムカラーのピッカー（HSV / RGB）。
+ *
+ * アプリテーマ（設定 > アプリテーマ > カスタム）と、One UI 2×2 の下部
+ * グラデーションの「カスタム」が、この1つを共有する（同じ操作感・同じ保存値）。
+ *
+ * - HSV: 色相は虹色のバー、彩度と明度は「いまの色相での実際の色」のグラデーション。
+ * - RGB: 赤・青・緑のバーのトラック自体が、ほかの2色を現在値に固定して
+ *   そのチャンネルだけを 0→255 に動かしたときの色になっている。
+ * - どちらも動かした瞬間に [onChange]（プレビュー・HEX・テーマ適用に連動）。
+ */
+@Composable
+internal fun CustomColorPicker(
+    initial: Int,
+    onChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // 中では ARGB を1つだけ持ち、HSV / RGB はその見せ方として使う。
+    // HSV の色相は「明度 0・彩度 0」でも失われないよう、HSV モードのあいだは
+    // hsv 側を正にして、そこから ARGB を作る（毎フレーム RGB から戻すと、
+    // 暗い色を選んだときに色相が 0° へ飛ぶ）。
+    var mode by remember { mutableStateOf(ColorMode.HSV) }
+    var argb by remember { mutableIntStateOf(initial or (0xFF shl 24)) }
+    var hsv by remember { mutableStateOf(ColorMath.argbToHsv(initial)) }
+
+    fun emit(next: Int) {
+        argb = next or (0xFF shl 24)
+        onChange(argb)
+    }
+
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ColorModeSwitch(mode) { mode = it }
+            Spacer(Modifier.weight(1f))
+            Text(
+                ColorMath.hex(argb),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        if (mode == ColorMode.HSV) {
+            val hue = hsv.hue.roundToInt().coerceIn(0, 360)
+            val saturation = (hsv.saturation * 100f).roundToInt().coerceIn(0, 100)
+            val value = (hsv.value * 100f).roundToInt().coerceIn(0, 100)
+            GradientSlider(
+                label = stringRes(R.string.color_hue),
+                valueText = stringRes(R.string.color_degree, hue),
+                value = hue,
+                range = 0..360,
+                steps = 359,
+                stops = ColorMath.hueStops()
+            ) { next ->
+                val changed = hsv.copy(hue = next.toFloat())
+                hsv = changed
+                emit(ColorMath.hsvToArgb(changed))
             }
+            GradientSlider(
+                label = stringRes(R.string.color_saturation),
+                valueText = stringRes(R.string.color_percent, saturation),
+                value = saturation,
+                range = 0..100,
+                steps = 99,
+                stops = ColorMath.saturationStops(hsv)
+            ) { next ->
+                val changed = hsv.copy(saturation = next / 100f)
+                hsv = changed
+                emit(ColorMath.hsvToArgb(changed))
+            }
+            GradientSlider(
+                label = stringRes(R.string.color_value),
+                valueText = stringRes(R.string.color_percent, value),
+                value = value,
+                range = 0..100,
+                steps = 99,
+                stops = ColorMath.valueStops(hsv)
+            ) { next ->
+                val changed = hsv.copy(value = next / 100f)
+                hsv = changed
+                emit(ColorMath.hsvToArgb(changed))
+            }
+        } else {
+            val r = ColorMath.red(argb)
+            val g = ColorMath.green(argb)
+            val b = ColorMath.blue(argb)
+            GradientSlider(
+                label = stringRes(R.string.rgb_r),
+                valueText = r.toString(),
+                value = r,
+                range = 0..255,
+                steps = 254,
+                stops = ColorMath.channelStops(ColorMath.CHANNEL_RED, argb)
+            ) { next ->
+                val changed = ColorMath.argb(next, g, b)
+                hsv = ColorMath.argbToHsv(changed)
+                emit(changed)
+            }
+            GradientSlider(
+                label = stringRes(R.string.rgb_g),
+                valueText = g.toString(),
+                value = g,
+                range = 0..255,
+                steps = 254,
+                stops = ColorMath.channelStops(ColorMath.CHANNEL_GREEN, argb)
+            ) { next ->
+                val changed = ColorMath.argb(r, next, b)
+                hsv = ColorMath.argbToHsv(changed)
+                emit(changed)
+            }
+            GradientSlider(
+                label = stringRes(R.string.rgb_b),
+                valueText = b.toString(),
+                value = b,
+                range = 0..255,
+                steps = 254,
+                stops = ColorMath.channelStops(ColorMath.CHANNEL_BLUE, argb)
+            ) { next ->
+                val changed = ColorMath.argb(r, g, next)
+                hsv = ColorMath.argbToHsv(changed)
+                emit(changed)
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color(argb))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                ColorMath.hex(argb),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                stringRes(R.string.rgb_live_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/** v3.2.1: HSV / RGB の切り替え（丸いセグメント）。 */
+@Composable
+private fun ColorModeSwitch(mode: ColorMode, onSelect: (ColorMode) -> Unit) {
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .padding(3.dp)
+    ) {
+        ColorModeChip(stringRes(R.string.color_mode_hsv), mode == ColorMode.HSV) {
+            onSelect(ColorMode.HSV)
+        }
+        ColorModeChip(stringRes(R.string.color_mode_rgb), mode == ColorMode.RGB) {
+            onSelect(ColorMode.RGB)
         }
     }
 }
 
 @Composable
-private fun RgbSlider(label: String, value: Int, onChange: (Int) -> Unit) {
+private fun ColorModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        animationSpec = ExpressiveMotion.defaultEffectsSpec(),
+        label = "colorModeBg"
+    )
+    val ink by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = ExpressiveMotion.defaultEffectsSpec(),
+        label = "colorModeInk"
+    )
+    Text(
+        label,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = ink,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 7.dp)
+    )
+}
+
+/**
+ * v3.2.1: バーの背景が色グラデーションになったスライダー。
+ *
+ * Material 3 の Slider のトラックを差し替え、つまみだけ動かす。
+ * 動かすと [onChange]（1 目盛り単位）。
+ */
+@Composable
+private fun GradientSlider(
+    label: String,
+    valueText: String,
+    value: Int,
+    range: IntRange,
+    steps: Int,
+    stops: List<Int>,
+    onChange: (Int) -> Unit
+) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -514,19 +700,40 @@ private fun RgbSlider(label: String, value: Int, onChange: (Int) -> Unit) {
                 modifier = Modifier.weight(1f)
             )
             Text(
-                value.toString(),
+                valueText,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary
             )
         }
-        androidx.compose.material3.Slider(
+        Slider(
             value = value.toFloat(),
-            onValueChange = { onChange(it.toInt()) },
-            valueRange = 0f..255f,
-            steps = 254
+            onValueChange = { onChange(it.roundToInt()) },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            steps = steps,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Color.Transparent,
+                inactiveTrackColor = Color.Transparent,
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent
+            ),
+            track = { GradientTrack(stops) }
         )
     }
+}
+
+/** v3.2.1: スライダーのトラック（丸い色グラデーションのバー）。 */
+@Composable
+private fun GradientTrack(stops: List<Int>) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(12.dp)
+            .clip(CircleShape)
+            .background(Brush.horizontalGradient(stops.map { Color(it) }))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+    )
 }
 
 @Composable
@@ -588,6 +795,38 @@ private fun AtMusicDetail(state: AppState) {
                 checked = enabled,
                 onCheckedChange = { state.setAtMusicEnabled(it) },
                 hint = stringRes(R.string.at_music_collect_hint)
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------- ラボ --
+
+/**
+ * v3.2.1: 設定 > その他 > ラボ。
+ *
+ * 試験的な機能をここに集める。いまは「間奏を自動検知する」（既定 OFF）。
+ * ほかの子画面と同じく、説明 → カード（スイッチ）の形にそろえる。
+ */
+@Composable
+private fun LabDetail(state: AppState) {
+    val enabled = remember(state.revision) { state.interludeDetection() }
+    Text(
+        stringRes(R.string.lab_screen_hint),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 10.dp)
+    )
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+            SwitchRow(
+                label = stringRes(R.string.lab_interlude_label),
+                checked = enabled,
+                onCheckedChange = { state.setInterludeDetection(it) },
+                hint = stringRes(R.string.lab_interlude_hint)
             )
         }
     }
@@ -783,6 +1022,15 @@ private fun MiscDetail(state: AppState) {
         index = index++
     ) { state.open(Route.USAGE) }
 
+    // v3.2.1: 試験的な機能は「ラボ」にまとめる（いまは間奏の自動検知だけ）。
+    SheetItem(
+        iconRes = R.drawable.ic_lab,
+        title = stringRes(R.string.lab_title),
+        subtitle = stringRes(R.string.lab_subtitle),
+        badge = SheetBadge.Lab,
+        index = index++
+    ) { state.open(Route.LAB) }
+
     SheetItem(
         iconRes = R.drawable.ic_restart,
         title = stringRes(R.string.reset_title),
@@ -859,7 +1107,8 @@ private fun UpdatesDetail() {
             Spacer(Modifier.height(10.dp))
             Text(
                 // v3.2: **太字** を安全に太字表示にする。
-                BoldText.annotated(stringRes(R.string.update_32_changes)),
+                // v3.2.1: いまの版の変更点を出す。
+                BoldText.annotated(stringRes(R.string.update_321_changes)),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 lineHeight = MaterialTheme.typography.bodyMedium.lineHeight

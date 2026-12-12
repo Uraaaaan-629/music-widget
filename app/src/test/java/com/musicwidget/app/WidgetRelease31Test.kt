@@ -377,8 +377,8 @@ class WidgetRelease31Test {
     @Test
     fun theVersionIsTheReleaseOne() {
         val gradle = gradleFile().readText()
-        assertTrue(gradle.contains("versionCode = 52"))
-        assertTrue(gradle.contains("versionName = \"3.2\""))
+        assertTrue(gradle.contains("versionCode = 53"))
+        assertTrue(gradle.contains("versionName = \"3.2.1\""))
     }
 
     // ------------------------------------------------------------- helpers --

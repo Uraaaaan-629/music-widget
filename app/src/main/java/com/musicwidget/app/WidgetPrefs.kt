@@ -80,6 +80,33 @@ object WidgetPrefs {
     private const val KEY_AT_MUSIC_ENABLED = "at_music_enabled"
 
     /**
+     * v3.2.1: 設定 > その他 > ラボ「間奏を自動検知する」（既定 OFF）。
+     *
+     * ON のとき、歌詞（LRC）に間奏の印が無くても、長い前奏や行と行の長い間を
+     * 間奏とみなして、ウィジェットの現在行に「・・・」を出す（[Lrc] の判定）。
+     */
+    private const val KEY_INTERLUDE_DETECT = "interlude_detect"
+
+    /**
+     * v3.2.1: One UI 2×2 の下部グラデーションの色（白 / 黒 / ジャケット / カスタム）。
+     *
+     * 未設定のときは「従来の見た目」に合わせて、文字色の設定（白 / 黒）から
+     * 白・黒のどちらかを選ぶ（[effectiveStockGradient]）。
+     */
+    private const val KEY_STOCK_GRADIENT = "stock_gradient"
+
+    /** v3.2.1: 下部グラデーションの「カスタム」で選んだ色（ARGB）。 */
+    private const val KEY_STOCK_GRADIENT_COLOR = "stock_gradient_color"
+
+    /**
+     * v3.2.1: One UI 2×2 の下部グラデーションの強さ（0..100%）。
+     *
+     * 0% は「グラデーションなし」で、幕も下半分のぼかしも乗せず、ジャケ写を
+     * そのまま見せる（[WidgetUpdater.stockVeil]）。
+     */
+    private const val KEY_STOCK_GRADIENT_STRENGTH = "stock_gradient_strength"
+
+    /**
      * v3.2-bate8: 歌詞の行が変わったときの切り替えアニメ（既定 ON）。
      * 標準の ViewFlipper で、下から上へ短くスライド＋フェードする。
      */
@@ -607,6 +634,12 @@ object WidgetPrefs {
             .putInt(KEY_BLUR_STRENGTH, DEFAULT_BLUR_PERCENT)
             .putBoolean(KEY_SHOW_LYRICS, false)
             .putInt(KEY_LYRIC_OFFSET, 0)
+            // v3.2.1: ラボの間奏検知（既定 OFF）と、2×2 の下部グラデーション
+            // （未設定＝従来の文字色設定から決める）も初期値へ戻す。
+            .putBoolean(KEY_INTERLUDE_DETECT, false)
+            .remove(KEY_STOCK_GRADIENT)
+            .remove(KEY_STOCK_GRADIENT_COLOR)
+            .putInt(KEY_STOCK_GRADIENT_STRENGTH, DEFAULT_STOCK_GRADIENT_STRENGTH)
             // v3.2-bate14: at Music の初期値は OFF（新規インストールと同じ）。
             // 既存利用者の移行は [atMusicEnabled] が面倒を見る。
             .putBoolean(KEY_AT_MUSIC_ENABLED, false)
@@ -836,6 +869,116 @@ object WidgetPrefs {
     fun setShowLyrics(context: Context, show: Boolean) {
         prefs(context).edit().putBoolean(KEY_SHOW_LYRICS, show).apply()
     }
+
+    /**
+     * v3.2.1: 設定 > その他 > ラボ「間奏を自動検知する」（既定 OFF）。
+     *
+     * 未設定なら false。完全初期化（[reset]）でも false に戻る。
+     */
+    fun interludeDetection(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_INTERLUDE_DETECT, false)
+
+    fun setInterludeDetection(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_INTERLUDE_DETECT, enabled).apply()
+    }
+
+    // -------------------------------------- v3.2.1 One UI 2×2 下部グラデ --//
+
+    /** 下部グラデーション: 白い幕（明るい背景＋濃い文字）。 */
+    const val STOCK_GRADIENT_WHITE = "white"
+
+    /** 下部グラデーション: 黒い幕（暗い背景＋白い文字）。従来の見た目。 */
+    const val STOCK_GRADIENT_BLACK = "black"
+
+    /** 下部グラデーション: ジャケ写から取った色（暗すぎないトーン）。 */
+    const val STOCK_GRADIENT_ALBUM = "album"
+
+    /** 下部グラデーション: 利用者が選んだ色。 */
+    const val STOCK_GRADIENT_CUSTOM = "custom"
+
+    val STOCK_GRADIENTS = listOf(
+        STOCK_GRADIENT_WHITE,
+        STOCK_GRADIENT_BLACK,
+        STOCK_GRADIENT_ALBUM,
+        STOCK_GRADIENT_CUSTOM
+    )
+
+    /** 「カスタム」の初期色（落ち着いた濃いグレー。白文字が読めるトーン）。 */
+    val DEFAULT_STOCK_GRADIENT_COLOR = 0xFF2B2B33.toInt()
+
+    /**
+     * 下部グラデーションの強さの範囲（%）。
+     *
+     * 0 = グラデーションなし（ジャケ写そのまま）、100 = 幕が一番濃い。
+     */
+    val STOCK_GRADIENT_STRENGTH_RANGE = 0..100
+
+    /**
+     * 下部グラデーションの強さの初期値（%）。
+     *
+     * 下半分が自然に沈んで、文字が読みやすくなる濃さ。ジャケ写の柄は残る。
+     */
+    const val DEFAULT_STOCK_GRADIENT_STRENGTH = 70
+
+    /**
+     * v3.2.1: 保存されている下部グラデーションの色。null は未設定
+     * （＝従来の見た目。文字色の設定から白・黒を選ぶ）。
+     */
+    fun stockGradient(context: Context): String? {
+        val stored = prefs(context).getString(KEY_STOCK_GRADIENT, null)
+        return if (stored != null && STOCK_GRADIENTS.contains(stored)) stored else null
+    }
+
+    fun setStockGradient(context: Context, value: String) {
+        if (!STOCK_GRADIENTS.contains(value)) return
+        prefs(context).edit().putString(KEY_STOCK_GRADIENT, value).apply()
+    }
+
+    /**
+     * 未設定のときに使う値（従来の見た目に合わせる）。
+     *
+     * @param legacyDark 「従来の見た目」が暗い幕（白文字）かどうか。
+     *                   実機の描画では、アートの明るさも見て決めた値を渡す
+     *                   （[WidgetUpdater.stockVeil]）。
+     */
+    fun effectiveStockGradient(context: Context, legacyDark: Boolean = true): String =
+        stockGradient(context) ?: if (legacyDark) {
+            STOCK_GRADIENT_BLACK
+        } else {
+            STOCK_GRADIENT_WHITE
+        }
+
+    /** 「カスタム」で選んだ色（ARGB）。未設定なら [DEFAULT_STOCK_GRADIENT_COLOR]。 */
+    fun stockGradientColor(context: Context): Int =
+        prefs(context).getInt(KEY_STOCK_GRADIENT_COLOR, DEFAULT_STOCK_GRADIENT_COLOR)
+
+    fun setStockGradientColor(context: Context, argb: Int) {
+        prefs(context).edit()
+            .putInt(KEY_STOCK_GRADIENT_COLOR, argb or (0xFF shl 24))
+            .apply()
+    }
+
+    /**
+     * v3.2.1: 下部グラデーションの強さ（0..100%）。
+     *
+     * 0% は「グラデーションなし」。未設定なら [DEFAULT_STOCK_GRADIENT_STRENGTH]。
+     */
+    fun stockGradientStrength(context: Context): Int =
+        prefs(context).getInt(KEY_STOCK_GRADIENT_STRENGTH, DEFAULT_STOCK_GRADIENT_STRENGTH)
+            .coerceIn(STOCK_GRADIENT_STRENGTH_RANGE.first, STOCK_GRADIENT_STRENGTH_RANGE.last)
+
+    fun setStockGradientStrength(context: Context, percent: Int) {
+        prefs(context).edit()
+            .putInt(
+                KEY_STOCK_GRADIENT_STRENGTH,
+                percent.coerceIn(STOCK_GRADIENT_STRENGTH_RANGE.first, STOCK_GRADIENT_STRENGTH_RANGE.last)
+            )
+            .apply()
+    }
+
+    /** 強さ（0..1）。幕の不透明度に掛ける係数。 */
+    fun stockGradientFactor(context: Context): Float =
+        stockGradientStrength(context) / 100f
 
 
 

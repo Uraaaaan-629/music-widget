@@ -57,7 +57,29 @@ object LastTrack {
         if (!sameTitle || !sameArtist) {
             store.edit().putString(KEY_TITLE, title).putString(KEY_ARTIST, artist).apply()
         }
-        if (art == null) return
+        if (art == null) {
+            // v3.2.1（追加レビュー）: 曲が変わったのにジャケ写がまだ届いていない
+            // （Apple Music の 1.5 秒のグレース）とき、前の曲の絵をこの曲のものとして
+            // 残さない。残すと、プロセスが落ちたあとの復元で「新しい曲名＋前の曲の
+            // ジャケ写」になる。絵が届いたときにもう一度保存される。
+            if (!sameTitle || !sameArtist) {
+                lastArtKey = ""
+                try {
+                    // 書き込みと同じ1本のスレッドに並べる（先に予約された
+                    // 前の曲の書き込みが、この削除のあとに復活しないように）。
+                    writer.execute {
+                        try {
+                            artFile(app).delete()
+                        } catch (t: Throwable) {
+                            // 消せなくても、曲名だけで復元できる。
+                        }
+                    }
+                } catch (t: Throwable) {
+                    // 書き込みスレッドが止まっていても、曲名だけは残っている。
+                }
+            }
+            return
+        }
         val key = "${title}|$artist"
         if (sameTitle && sameArtist && lastArtKey == key && artFile(app).exists()) return
         lastArtKey = key
@@ -115,9 +137,14 @@ object LastTrack {
     fun restore(context: Context): Boolean {
         val savedTitle = title(context)
         if (savedTitle.isBlank()) return false
+        val savedArtist = artist(context)
         NowPlaying.title = savedTitle
-        NowPlaying.artist = artist(context)
-        NowPlaying.albumArt = art(context)
+        NowPlaying.artist = savedArtist
+        val art = art(context)
+        NowPlaying.albumArt = art
+        // v3.2.1（追加レビュー）: 復元した絵が「その曲の絵」であることを記録する
+        // （[NowPlaying.albumArtFor] が null を返し続けるのを防ぐ）。
+        if (art != null) NowPlaying.artTrackKey = NowPlaying.trackKey(savedTitle, savedArtist)
         return true
     }
 

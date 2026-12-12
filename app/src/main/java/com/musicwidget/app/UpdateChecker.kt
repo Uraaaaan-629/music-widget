@@ -76,15 +76,66 @@ object UpdateChecker {
         } catch (t: Throwable) {
             Log.i(TAG, "latest release unavailable: ${t.javaClass.simpleName}")
             return UpdateCheckResult.FAILED
-        } ?: return UpdateCheckResult.FAILED
+        }
+        return checkFromJson(json, currentVersion)
+    }
 
-        val info = try {
-            parse(json, currentVersion)
+    /**
+     * v3.2.1（追加レビュー）: 取得できた本文から結果を作る。
+     *
+     * [fetch] が null を返した（HTTP 404 を含む 200 以外・上限で切れた応答・
+     * 読み込み失敗）ときは [UpdateCheckResult.FAILED]。保存済みの更新情報は
+     * [`UpdateState.save`] が消さない。
+     */
+    internal fun checkFromJson(json: String?, currentVersion: String): UpdateCheckResult {
+        if (json == null) return UpdateCheckResult.FAILED
+        // v3.2.1（最終レビュー）: 「最新版だった」と「読めなかった」を区別する。
+        // 壊れた JSON や `tag_name` の欠落を UP_TO_DATE にすると、保存済みの
+        // 更新情報を消してしまう（赤ドット・強制アップデートが消える）。
+        return try {
+            parseResult(json, currentVersion)
         } catch (t: Throwable) {
             Log.i(TAG, "latest release unreadable: ${t.javaClass.simpleName}")
-            null
-        } ?: return UpdateCheckResult.UP_TO_DATE
-        return UpdateCheckResult(info, false)
+            UpdateCheckResult.FAILED
+        }
+    }
+
+    /**
+     * v3.2.1: 応答を「更新あり / 最新 / 失敗」に分ける。
+     *
+     *  - 必須フィールド（`tag_name`）が無い・空、バージョンとして読めない
+     *  - JSON として壊れている
+     *  は [UpdateCheckResult.FAILED]。draft / prerelease / いまより新しくない /
+     *  端末が対象外、は「更新なし」で [UpdateCheckResult.UP_TO_DATE]。
+     */
+    internal fun parseResult(
+        json: String,
+        currentVersion: String,
+        deviceSdk: Int = Build.VERSION.SDK_INT
+    ): UpdateCheckResult {
+        val root = try {
+            JSONObject(json)
+        } catch (t: Throwable) {
+            Log.i(TAG, "release json invalid: ${t.javaClass.simpleName}")
+            return UpdateCheckResult.FAILED
+        }
+        val tag = root.optString("tag_name").trim()
+        if (tag.isEmpty()) {
+            Log.i(TAG, "release tag_name missing")
+            return UpdateCheckResult.FAILED
+        }
+        val version = tag.removePrefix("v").removePrefix("V").trim()
+        if (version.isEmpty() || parseVersion(version) == null) {
+            Log.i(TAG, "release version unreadable: $tag")
+            return UpdateCheckResult.FAILED
+        }
+        val info = try {
+            parse(json, currentVersion, deviceSdk)
+        } catch (t: Throwable) {
+            Log.i(TAG, "release unreadable: ${t.javaClass.simpleName}")
+            return UpdateCheckResult.FAILED
+        }
+        return if (info == null) UpdateCheckResult.UP_TO_DATE else UpdateCheckResult(info, false)
     }
 
     /** 200 のときだけ本文を返す。404（非公開・リリースなし）などは null。 */
@@ -104,13 +155,34 @@ object UpdateChecker {
             } else {
                 // v3.2: 応答の大きさに上限を設ける（巨大なJSONでメモリを
                 // 使い切らない）。
-                connection.inputStream.bufferedReader().use {
-                    SafeInput.readLimited(it, SafeInput.MAX_RELEASE_CHARS)
+                val read = connection.inputStream.bufferedReader().use {
+                    SafeInput.read(it, SafeInput.MAX_RELEASE_CHARS)
+                }
+                when (read) {
+                    // v3.2.1（追加レビュー）: 上限で切れた JSON は壊れている（途中で
+                    // 終わっている）ので、「最新版だった」ではなく確認失敗にする。
+                    is SafeInput.ReadResult.Ok -> releaseBodyOrNull(read)
+                    // 読み込みに失敗した応答は「最新版だった」ではなく失敗扱い。
+                    is SafeInput.ReadResult.Failed -> throw read.error
                 }
             }
         } finally {
             connection.disconnect()
         }
+    }
+
+    /**
+     * v3.2.1（追加レビュー）: 読み込み結果を「使える本文か」に直す。
+     *
+     * 上限で切れた（[SafeInput.ReadResult.Ok.truncated]）JSON は途中で終わった
+     * 壊れた本文なので **使わない**（null → 確認失敗）。
+     */
+    internal fun releaseBodyOrNull(read: SafeInput.ReadResult.Ok): String? {
+        if (read.truncated) {
+            Log.i(TAG, "latest release truncated")
+            return null
+        }
+        return read.text
     }
 
     /**
@@ -270,25 +342,49 @@ object UpdateChecker {
 
     /**
      * v3.2-bate14: バージョン文字列を [ParsedVersion] に分解する。
-     * 数字が1つも無ければ null。
+     *
+     * v3.2.1（追加レビュー）: **形を厳密に見る**。既存のタグ
+     * （`3.2` / `3.2.1` / `3.2-bate13` / `v3.2` / `3.2.0-beta.2`）だけを受け付け、
+     * `3.x.2`（数字でない桁）、`3.2.1garbage`（数字の後ろに余計な文字）、
+     * `3..2`（空の桁）、`3.2.1.2`（3桁より多いコア）は null にする。
+     *
+     * `-` の後ろはプレリリースの識別子（`.` `_` 区切り。英数字と `-` だけ）、
+     * `+` の後ろはビルド情報として無視する。
      */
     internal fun parseVersion(version: String): ParsedVersion? {
         var text = version.trim().removePrefix("v").removePrefix("V").trim()
         if (text.isEmpty()) return null
         // ビルド情報（+ 以降）は比べない。
         text = text.substringBefore('+').trim()
+        if (text.isEmpty()) return null
         // 最初の `-` から後ろがプレリリース。`3.2-bate13` の `bate13`。
         val coreText = text.substringBefore('-').trim()
         val preText = if (text.contains('-')) text.substringAfter('-').trim() else ""
-        val core = coreText.split('.')
-            .map { part -> Regex("\\d+").find(part)?.value?.toIntOrNull() ?: 0 }
-            .toMutableList()
+        // コアは「数字1〜3個を . でつないだ形」だけ。
+        if (!CORE_VERSION.matches(coreText)) return null
+        val parts = coreText.split('.')
+        val core = ArrayList<Int>(3)
+        for (part in parts) {
+            // 4桁以上・Int に収まらない桁はバージョンとして扱わない。
+            val value = part.toIntOrNull() ?: return null
+            core.add(value)
+        }
         while (core.size < 3) core.add(0)
-        val pre = if (preText.isEmpty()) emptyList()
-        else preText.split('.', '_', ' ').filter { it.isNotBlank() }
+        val pre = if (preText.isEmpty()) {
+            emptyList()
+        } else {
+            if (!PRE_RELEASE.matches(preText)) return null
+            preText.split('.', '_').filter { it.isNotBlank() }
+        }
         if (core.all { it == 0 } && pre.isEmpty()) return null
         return ParsedVersion(core, pre)
     }
+
+    /** コア（major.minor.patch）の形。 */
+    private val CORE_VERSION = Regex("\\d{1,4}(\\.\\d{1,4}){0,2}")
+
+    /** プレリリースの形（英数字・`.`・`_`・`-`）。 */
+    private val PRE_RELEASE = Regex("[0-9A-Za-z][0-9A-Za-z._-]*")
 
     /**
      * プレリリースの識別子どうしを比べる（負: x が古い、0: 同じ、正: x が新しい）。

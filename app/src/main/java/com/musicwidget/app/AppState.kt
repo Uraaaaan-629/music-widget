@@ -37,7 +37,10 @@ enum class Route(val depth: Int) {
     USAGE(2),
     RESET(2),
     PRIVACY(2),
-    UPDATES(2)
+    UPDATES(2),
+
+    /** v3.2.1: 「その他 > ラボ」（試験的な機能。間奏の自動検知）。 */
+    LAB(2)
 }
 
 /**
@@ -185,7 +188,16 @@ class AppState(val activity: MainActivity) {
      * 見ていた場所のままになる。
      */
     val mainScroll = androidx.compose.foundation.ScrollState(0)
-    var expandedCards by mutableStateOf(setOf("design"))
+
+    /**
+     * 開いているアコーディオン。
+     *
+     * v3.2.1: 起動直後は **全部閉じた状態** から始める。以前の版までは
+     * `setOf("design")` で、アプリを開くたびに「デザイン」カードが開いたままに
+     * なっていた（本人の「起動時にデザインが開きっぱなしにならないでほしい」）。
+     * タブ移動・One UI ⇔ M3 の切り替え・完全初期化でも空に戻す。
+     */
+    var expandedCards by mutableStateOf(emptySet<String>())
 
     /** メイン画面のカードを開け閉めする（"bg" / "glass" / "text" / M3 の各カード）。 */
     fun toggleCard(key: String) {
@@ -432,6 +444,55 @@ class AppState(val activity: MainActivity) {
         if (show) {
             LyricsRepository.maybeFetch(activity)
         }
+        push()
+    }
+
+    // ------------------------------------------------------ v3.2.1 ラボ --
+
+    /**
+     * v3.2.1: 「設定 > その他 > ラボ > 間奏を自動検知する」（既定 OFF）。
+     * ON / OFF を変えたら、ウィジェットの歌詞もすぐ塗り直す。
+     */
+    fun interludeDetection(): Boolean = WidgetPrefs.interludeDetection(activity)
+
+    fun setInterludeDetection(enabled: Boolean) {
+        WidgetPrefs.setInterludeDetection(activity, enabled)
+        push()
+    }
+
+    // ------------------------------- v3.2.1 One UI 2×2 の下部グラデ --//
+
+    /**
+     * 下部グラデーションの色（白 / 黒 / ジャケット / カスタム）。
+     *
+     * 未設定のときは「従来の見た目」を返す。実際に描く幕と同じ値を返すよう、
+     * ウィジェット側の [WidgetUpdater.stockVeil] に揃える（ジャケ写の明るさも見る）。
+     */
+    fun stockGradient(): String =
+        WidgetUpdater.stockVeil(activity, NowPlaying.albumArt).mode
+
+    fun setStockGradient(value: String) {
+        WidgetPrefs.setStockGradient(activity, value)
+        push()
+    }
+
+    /** 「カスタム」の色（ARGB）を変える。色を選んだらカスタムに切り替える。 */
+    fun setStockGradientColor(argb: Int) {
+        WidgetPrefs.setStockGradientColor(activity, argb)
+        WidgetPrefs.setStockGradient(activity, WidgetPrefs.STOCK_GRADIENT_CUSTOM)
+        push()
+    }
+
+    fun stockGradientColor(): Int = WidgetPrefs.stockGradientColor(activity)
+
+    /**
+     * v3.2.1: 下部グラデーションの強さ（0..100%）。
+     * 0% は「グラデーションなし」で、幕も下半分のぼかしも乗せない。
+     */
+    fun stockGradientStrength(): Int = WidgetPrefs.stockGradientStrength(activity)
+
+    fun setStockGradientStrength(percent: Int) {
+        WidgetPrefs.setStockGradientStrength(activity, percent)
         push()
     }
 
@@ -698,7 +759,8 @@ class AppState(val activity: MainActivity) {
         NowPlaying.reset()
         musicNowPeriod = MusicNowRepository.currentPeriod()
         style = WidgetUpdater.Style.ONE_UI
-        expandedCards = setOf("design")
+        // v3.2.1: デザイン画面のアコーディオンは、起動直後と同じ「全部閉じた」状態へ。
+        expandedCards = emptySet()
         route = Route.MAIN
         history.clear()
         sheetOpen = false

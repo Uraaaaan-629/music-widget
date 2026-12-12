@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.service.notification.NotificationListenerService
+import android.util.Log
 import android.service.notification.StatusBarNotification
 
 /**
@@ -44,38 +45,97 @@ class MusicNotificationListener : NotificationListenerService() {
     private var lastLineKey: String? = null
     private var lastBarAt = 0L
 
+    /** v3.2.1: 直前の更新が届かなかったか（ログと再試行の判断用）。 */
+    private var lastUpdateFailed = false
+
+    /** v3.2.1: 1本だけ予約するための入れもの（二重起動の防止）。 */
+    private val ticker by lazy { TickerScheduler(mainHandler, progressTicker) }
+
+    /** 表示用: ティッカーが予約済みか。 */
+    private val tickerRunning: Boolean get() = ticker.isScheduled
+
+    /** v3.2.1: onDestroy 後は何も予約しない。 */
+    @Volatile
+    private var destroyed = false
+
     private val progressTicker = object : Runnable {
         override fun run() {
-            if (!shouldTick()) {
-                stopProgressTicker()
-                return
-            }
-            // 毎ティック、本物の再生位置へ合わせる（ドリフト防止）。
-            NowPlaying.syncPosition(controller?.playbackState)
-            // v3.2-bate6: Music Now は、ウィジェットの設定（バー・歌詞）に関係なく、
-            // 再生中は1秒ごとに集計する。
-            observeAtMusic()
-            val app = this@MusicNotificationListener
-            // v3.2-bate15: 画面 OFF 中（や、バー・歌詞が両方 OFF のとき）は
-            // ここが false になる。以前は return して **次のティックを予約して
-            // いなかった** ため、画面を消した瞬間に at Music の集計が止まっていた
-            // （1秒更新の停止＝ティッカー自体の停止、になっていた）。
-            // いまは描き直さずに、集計のためだけに 1秒ティックを続ける。
-            val progressTicking = shouldTickProgress()
-            val lyrics = WidgetPrefs.showLyrics(app)
-            if (progressTicking) {
-                val progress = WidgetPrefs.showProgress(app)
-                val now = android.os.SystemClock.elapsedRealtime()
-                val lineKey = if (lyrics) LyricsRepository.lineKey(app) else null
-                val lineChanged = lineKey != lastLineKey
-                val barDue = progress && (lastBarAt == 0L || now - lastBarAt >= ProgressSync.TICK_MS)
-                if (lineChanged || barDue) {
-                    lastLineKey = lineKey
-                    if (progress) lastBarAt = now
-                    WidgetUpdater.updateProgressOnly(app, lyricChanged = lineChanged && lineKey != null)
+            if (destroyed) return
+            var progressTicking = false
+            var lyrics = false
+            try {
+                if (!shouldTick()) {
+                    stopProgressTicker("nothing to update")
+                    return
+                }
+                // 毎ティック、本物の再生位置へ合わせる（ドリフト防止）。
+                NowPlaying.syncPosition(controller?.playbackState)
+                // v3.2-bate6: Music Now は、ウィジェットの設定（バー・歌詞）に
+                // 関係なく、再生中は1秒ごとに集計する。
+                observeAtMusic()
+                val app = this@MusicNotificationListener
+                // v3.2-bate15: 画面 OFF 中（や、バー・歌詞が両方 OFF のとき）は
+                // 描き直さないが、at Music の集計のため 1秒ティックは続ける。
+                progressTicking = shouldTickProgress()
+                lyrics = WidgetPrefs.showLyrics(app)
+                if (progressTicking) {
+                    val progress = WidgetPrefs.showProgress(app)
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val lineKey = if (lyrics) LyricsRepository.lineKey(app) else null
+                    val lineChanged = lineKey != null && lineKey != lastLineKey
+                    val barDue = progress &&
+                        (lastBarAt == 0L || now - lastBarAt >= ProgressSync.TICK_MS)
+                    if (lineChanged || barDue) {
+                        if (progress) lastBarAt = now
+                        Log.i(
+                            TAG,
+                            "lyric update request (changed=$lineChanged, bar=$barDue)"
+                        )
+                        // v3.2.1: 「出した行」は、実際にウィジェットへ届いたときだけ
+                        // 確定する。届かなかったときは lineKey を進めないので、
+                        // 次のティックで同じ行をもう一度要求する（歌詞が止まらない）。
+                        WidgetUpdater.updateProgressOnly(
+                            app,
+                            lyricChanged = lineChanged
+                        ) { delivered ->
+                            if (destroyed) return@updateProgressOnly
+                            if (delivered) {
+                                if (lineChanged) {
+                                    lastLineKey = PlaybackUpdatePolicy.committedLineKey(
+                                        lastLineKey, lineKey, delivered = true
+                                    )
+                                }
+                                if (lastUpdateFailed) {
+                                    Log.i(TAG, "widget update recovered")
+                                }
+                                lastUpdateFailed = false
+                            } else {
+                                if (!lastUpdateFailed) {
+                                    Log.i(TAG, "widget update not delivered; retrying next tick")
+                                }
+                                lastUpdateFailed = true
+                            }
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                // 一時的な失敗（セッションの読み直し・更新の例外）でも、
+                // 必要なら次のティックを必ず予約する。
+                Log.i(TAG, "tick failed: ${t.javaClass.simpleName}")
+            } finally {
+                if (!destroyed) {
+                    val again = try {
+                        shouldTick()
+                    } catch (t: Throwable) {
+                        false
+                    }
+                    if (PlaybackUpdatePolicy.canScheduleNextTick(destroyed, again)) {
+                        scheduleNextTick(ProgressSync.nextTickDelayMs(progressTicking, lyrics))
+                    } else {
+                        stopProgressTicker("no longer needed")
+                    }
                 }
             }
-            mainHandler.postDelayed(this, ProgressSync.nextTickDelayMs(progressTicking, lyrics))
         }
     }
 
@@ -138,7 +198,13 @@ class MusicNotificationListener : NotificationListenerService() {
         if (!shouldTickMusicNow()) stopProgressTicker()
     }
 
-    /** 画面の ON / OFF で1秒更新をすぐ止める／再開する。 */
+    /**
+     * 画面の ON / OFF・省電力モードの切替で、1秒更新をすぐ止める／再開する。
+     *
+     * v3.2.1: `ACTION_POWER_SAVE_MODE_CHANGED` も受ける（Galaxy の省電力モードで
+     * ホームへ戻ったときに歌詞が止まる問題の対策）。省電力の制限そのものを
+     * 無効化するような操作はしない（検知して、位置を合わせ直し、更新を再開するだけ）。
+     */
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -160,6 +226,22 @@ class MusicNotificationListener : NotificationListenerService() {
                 // v3.2-bate15: 画面 OFF でも、at Music の集計中（再生中・ON）なら
                 // ティッカーは止めない。止めるのは集計も不要なときだけ。
                 Intent.ACTION_SCREEN_OFF -> stopProgressTickerIfNoTracking()
+                // v3.2.1: 省電力モードの ON / OFF（Galaxy の省電力から戻ったとき）。
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                    val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    val saving = power?.isPowerSaveMode ?: false
+                    Log.i(TAG, "power save mode changed: on=$saving")
+                    // 省電力中は位置の更新が遅れることがある。実値に合わせ直す。
+                    NowPlaying.syncPosition(controller?.playbackState)
+                    try {
+                        LyricsRepository.ensure(this@MusicNotificationListener)
+                    } catch (t: Throwable) {
+                        Log.i(TAG, "lyrics ensure skipped: ${t.javaClass.simpleName}")
+                    }
+                    // 止まっていれば再開し、動いていれば1本に整える（多重起動しない）。
+                    syncProgressTicker()
+                    WidgetUpdater.updateAllAsync(this@MusicNotificationListener)
+                }
             }
         }
     }
@@ -171,39 +253,73 @@ class MusicNotificationListener : NotificationListenerService() {
 
     /** 条件を満たすときだけティックを走らせる（何度呼んでもよい）。 */
     private fun syncProgressTicker() {
-        mainHandler.removeCallbacks(progressTicker)
+        if (destroyed) return
+        // 二重起動を防ぐ（画面復帰・省電力切替・サービス再接続で何度呼ばれても1本）。
+        ticker.cancel()
         if (shouldTick()) {
             // 再開した直後は、状態が変わっていなくても1回は描き直す。
             lastLineKey = null
             lastBarAt = 0L
-            mainHandler.postDelayed(progressTicker, ProgressSync.LYRIC_TICK_MS)
+            Log.i(TAG, "ticker started")
+            scheduleNextTick(ProgressSync.LYRIC_TICK_MS)
+        } else {
+            Log.i(TAG, "ticker not needed")
         }
     }
 
-    private fun stopProgressTicker() {
-        mainHandler.removeCallbacks(progressTicker)
+    /** 次のティックを1本だけ予約する。 */
+    private fun scheduleNextTick(delayMs: Long) {
+        if (destroyed) return
+        ticker.schedule(delayMs)
     }
+
+    private fun stopProgressTicker(reason: String = "") {
+        val wasRunning = ticker.isScheduled
+        ticker.cancel()
+        if (wasRunning) {
+            Log.i(TAG, "ticker stopped${if (reason.isBlank()) "" else ": $reason"}")
+        }
+    }
+
+    private var receiverRegistered = false
 
     override fun onCreate() {
         super.onCreate()
+        Log.i(TAG, "service created")
+        destroyed = false
         // v2.1-beta5: グレースピリオドの末にジャケ写が本当に無くなったら、
         // グレーの ♪ に差し替えて塗り直す。
         NowPlaying.onArtExpired = { mainHandler.post { pushUpdate() } }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            // v3.2.1: 省電力モードの切替（Galaxy の省電力から戻ったとき）。
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
         }
-        registerReceiver(screenReceiver, filter)
+        // 多重登録しない（サービスが作り直されたときも1回だけ）。
+        if (!receiverRegistered) {
+            try {
+                registerReceiver(screenReceiver, filter)
+                receiverRegistered = true
+            } catch (t: Throwable) {
+                Log.i(TAG, "receiver not registered: ${t.javaClass.simpleName}")
+            }
+        }
         syncProgressTicker()
     }
 
     override fun onDestroy() {
+        Log.i(TAG, "service destroyed")
+        destroyed = true
         NowPlaying.onArtExpired = null
-        stopProgressTicker()
-        try {
-            unregisterReceiver(screenReceiver)
-        } catch (e: Exception) {
-            // 登録前に落ちた場合など。
+        stopProgressTicker("destroyed")
+        if (receiverRegistered) {
+            try {
+                unregisterReceiver(screenReceiver)
+            } catch (e: Exception) {
+                // 登録前に落ちた場合など。
+            }
+            receiverRegistered = false
         }
         super.onDestroy()
     }
@@ -318,6 +434,7 @@ class MusicNotificationListener : NotificationListenerService() {
         NowPlaying.packageName = fresh.packageName
         val sameSession = controller?.sessionToken == fresh.sessionToken
         if (!sameSession) {
+            Log.i(TAG, "session rebound: ${fresh.packageName}")
             detach()
             controller = fresh
             try {
@@ -393,6 +510,8 @@ class MusicNotificationListener : NotificationListenerService() {
     }
 
     companion object {
+        private const val TAG = "MusicListener"
+
         /** 設定画面から「対応アプリを選び直して」と頼むためのアクション。 */
         const val ACTION_REBIND = "com.musicwidget.app.action.REBIND"
 

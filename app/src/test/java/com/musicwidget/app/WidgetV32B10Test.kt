@@ -90,6 +90,8 @@ class WidgetV32B10Test {
         val order = listOf(
             "R.string.section_prepare" to "Route.PREPARE",
             "R.string.steps_title" to "Route.USAGE",
+            // v3.2.1: 「ラボ」（試験的な機能）は「使い方」の次。
+            "R.string.lab_title" to "Route.LAB",
             "R.string.reset_title" to "Route.RESET",
             "R.string.privacy_title" to "Route.PRIVACY",
             "R.string.updates_title" to "Route.UPDATES"
@@ -102,7 +104,7 @@ class WidgetV32B10Test {
             last = at
             assertTrue("$title が $route を開かない", other.contains(route))
         }
-        assertEquals("その他の項目数が5つでない", 5, Regex("SheetItem\\(").findAll(other).count())
+        assertEquals("その他の項目数が6つでない", 6, Regex("SheetItem\\(").findAll(other).count())
     }
 
     @Test
@@ -220,8 +222,8 @@ class WidgetV32B10Test {
 
     @Test
     fun theVersionIsTheCurrentBuild() {
-        assertEquals("3.2", BuildConfig.VERSION_NAME)
-        assertEquals(52, BuildConfig.VERSION_CODE)
+        assertEquals("3.2.1", BuildConfig.VERSION_NAME)
+        assertEquals(53, BuildConfig.VERSION_CODE)
         // v3.2: 更新ダイアログ／更新履歴は v3.2 の内容を見る。
         val body = context.getString(R.string.update_32_changes)
         assertTrue(body.contains("at Music"))

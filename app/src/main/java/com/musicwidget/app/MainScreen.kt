@@ -131,6 +131,17 @@ private fun DesignTab(state: AppState) {
                     OneUiDesignCard(state, look, expanded = "design" in expanded) {
                         toggle("design")
                     }
+                    // v3.2.1: 下部グラデーションの色は、One UI の 2×2 のときだけ出す
+                    //（全面ジャケ写＋下の幕があるサイズは 2×2 だけ。ほかのサイズや
+                    //  Material 3 では項目を増やさない）。
+                    if (state.sizeIndex == TWO_BY_TWO_INDEX) {
+                        StockGradientCard(
+                            state,
+                            expanded = "stockgrad" in expanded
+                        ) {
+                            toggle("stockgrad")
+                        }
+                    }
                     OneUiGlassCard(state, look, expanded = "glass" in expanded) {
                         toggle("glass")
                     }
@@ -184,6 +195,150 @@ private fun DesignTab(state: AppState) {
             modifier = Modifier.padding(start = 6.dp, top = 8.dp)
         )
     }
+}
+
+// ------------------------------------------- v3.2.1 2×2 の下部グラデ --
+
+/**
+ * v3.2.1: サイズチップの並び（1×2, 1×3, 1×4, 2×2, 2×3, 2×4）で 2×2 の位置。
+ * 下部グラデーションのカードを、One UI かつ 2×2 のときだけ出すのに使う。
+ */
+internal const val TWO_BY_TWO_INDEX = 3
+
+/** 下部グラデーションの色の名前（カードの1行目）。 */
+@Composable
+internal fun stockGradientLabel(mode: String): String = stringRes(
+    when (mode) {
+        WidgetPrefs.STOCK_GRADIENT_WHITE -> R.string.stock_gradient_white
+        WidgetPrefs.STOCK_GRADIENT_ALBUM -> R.string.stock_gradient_album
+        WidgetPrefs.STOCK_GRADIENT_CUSTOM -> R.string.stock_gradient_custom
+        else -> R.string.stock_gradient_black
+    }
+)
+
+/**
+ * v3.2.1: One UI 2×2 の「下部グラデーション」カード。
+ *
+ * 白 / 黒 / ジャケット / カスタムの4つ。カスタムだけ、テーマのカスタムカラーと
+ * 同じピッカー（HSV / RGB）を開いて色を選べる。文字色とボタンの色は、
+ * 幕の明るさに合わせて自動で白 / 黒になる（[TintInk]）。
+ */
+@Composable
+private fun StockGradientCard(
+    state: AppState,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val context = LocalContext.current
+    val mode = remember(state.revision) { state.stockGradient() }
+    ExpandableCard(
+        title = stringRes(R.string.stock_gradient_title),
+        summary = stockGradientLabel(mode),
+        expanded = expanded,
+        onToggle = onToggle
+    ) {
+        Text(
+            stringRes(R.string.stock_gradient_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 6.dp)
+        )
+        SegmentGroup(
+            options = listOf(
+                SegmentOption(
+                    WidgetPrefs.STOCK_GRADIENT_WHITE,
+                    stringRes(R.string.stock_gradient_white),
+                    leading = { GradientSwatch(0xFFFFFFFF.toInt()) }
+                ),
+                SegmentOption(
+                    WidgetPrefs.STOCK_GRADIENT_BLACK,
+                    stringRes(R.string.stock_gradient_black),
+                    leading = { GradientSwatch(0xFF000000.toInt()) }
+                ),
+                SegmentOption(
+                    WidgetPrefs.STOCK_GRADIENT_ALBUM,
+                    stringRes(R.string.stock_gradient_album),
+                    leading = { AlbumGradientSwatch() }
+                ),
+                SegmentOption(
+                    WidgetPrefs.STOCK_GRADIENT_CUSTOM,
+                    stringRes(R.string.stock_gradient_custom),
+                    leading = { GradientSwatch(state.stockGradientColor()) }
+                )
+            ),
+            selected = mode,
+            onSelect = { state.setStockGradient(it) }
+        )
+        // v3.2.1: 幕の強さ（0〜100%）。0% は完全にグラデーションなし。
+        Spacer(Modifier.height(10.dp))
+        val strength = remember(state.revision) { state.stockGradientStrength() }
+        LabeledSlider(
+            label = stringRes(R.string.stock_gradient_strength_label),
+            value = strength,
+            valueText = stockGradientStrengthText(strength),
+            onChange = { state.setStockGradientStrength(it) },
+            onChangeFinished = { state.setStockGradientStrength(it) },
+            range = WidgetPrefs.STOCK_GRADIENT_STRENGTH_RANGE
+        )
+        Text(
+            stringRes(R.string.stock_gradient_strength_hint),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+        )
+        if (mode == WidgetPrefs.STOCK_GRADIENT_CUSTOM) {
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                CustomColorPicker(
+                    // 色を選び直すたびに作り直されないよう、開いた時点の色だけを渡す。
+                    initial = remember { WidgetPrefs.stockGradientColor(context) },
+                    onChange = { argb -> state.setStockGradientColor(argb) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * v3.2.1: 下部グラデーションの強さの表示。0% は「オフ（0%）」と分かりやすく出す。
+ */
+@Composable
+internal fun stockGradientStrengthText(percent: Int): String =
+    if (percent <= 0) {
+        stringRes(R.string.stock_gradient_strength_off, 0)
+    } else {
+        stringRes(R.string.alpha_value_format, percent)
+    }
+
+/** 幕の色の小さな見本（上から下へ溶ける丸）。 */
+@Composable
+private fun GradientSwatch(argb: Int) {
+    Box(
+        Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(argb).copy(alpha = 0.15f), Color(argb))
+                )
+            )
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+    )
+}
+
+/** 「ジャケット」の見本（いまのジャケ写の色）。 */
+@Composable
+private fun AlbumGradientSwatch() {
+    val color = remember(NowPlaying.albumArt) {
+        AlbumColors.stockTint(NowPlaying.albumArt)
+    }
+    GradientSwatch(color)
 }
 
 // ------------------------------------------------------------------- 見出し --
@@ -567,6 +722,31 @@ private fun TitleCard(
         onToggle = onToggle,
         modifier = Modifier.padding(top = 10.dp)
     ) {
+        // v3.2.1: 「文字色」をカードの先頭へ（本人の指定）。
+        // One UI・M3 の全スタイルに効く。3択なので横並びの小さな選択肢。
+        Text(
+            stringRes(R.string.text_ink_label),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp)
+        )
+        CompactSegment(
+            options = listOf(
+                WidgetPrefs.INK_AUTO to stringRes(R.string.text_ink_auto),
+                WidgetPrefs.INK_WHITE to stringRes(R.string.text_ink_white),
+                WidgetPrefs.INK_BLACK to stringRes(R.string.text_ink_black)
+            ),
+            selected = look.textInk,
+            onSelect = { state.setTextInk(it) }
+        )
+        // v3.2.1: 1行 / 2行 は **曲名** の行数（歌詞ではない）。見出しを付けて、
+        // 何の行数か分かるようにする。文字色と同じ見出しスタイル。
+        Text(
+            stringRes(R.string.title_lines_label),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, top = 10.dp, bottom = 2.dp)
+        )
         SegmentGroup(
             options = listOf(
                 SegmentOption("1", stringRes(R.string.title_lines_1)),
@@ -585,23 +765,6 @@ private fun TitleCard(
             label = stringRes(R.string.progress_label),
             checked = look.progress,
             onCheckedChange = { state.setShowProgress(it) }
-        )
-
-        // v3.2: 文字色（One UI・M3 の全スタイルに効く）。3択なので横並びの小さな選択肢。
-        Text(
-            stringRes(R.string.text_ink_label),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp, top = 10.dp, bottom = 2.dp)
-        )
-        CompactSegment(
-            options = listOf(
-                WidgetPrefs.INK_AUTO to stringRes(R.string.text_ink_auto),
-                WidgetPrefs.INK_WHITE to stringRes(R.string.text_ink_white),
-                WidgetPrefs.INK_BLACK to stringRes(R.string.text_ink_black)
-            ),
-            selected = look.textInk,
-            onSelect = { state.setTextInk(it) }
         )
         // v3.2-bate14: フェード切り替えは、One UI と同じ独立した「アニメーション」
         // カードへ戻した（この「表示」カードの中には置かない）。

@@ -58,8 +58,8 @@ class WidgetV32B6Test {
 
     @Test
     fun theVersionIsTheCurrentBuild() {
-        assertEquals("3.2", BuildConfig.VERSION_NAME)
-        assertEquals(52, BuildConfig.VERSION_CODE)
+        assertEquals("3.2.1", BuildConfig.VERSION_NAME)
+        assertEquals(53, BuildConfig.VERSION_CODE)
         assertTrue(
             context.getString(R.string.update_32_changes).contains("at Music")
         )
@@ -457,7 +457,7 @@ class WidgetV32B6Test {
     }
 
     @Test
-    fun theManifestAndPackageAreStillTheBetaApp() {
+    fun theManifestAndPackageAreThePublicApp() {
         val manifest = (listOf(File("src/main/AndroidManifest.xml"), File("app/src/main/AndroidManifest.xml")))
             .firstOrNull { it.isFile }
             ?.readText() ?: error("AndroidManifest.xml が見つからない")
@@ -467,15 +467,34 @@ class WidgetV32B6Test {
             .firstOrNull { it.isFile }?.readText() ?: error("build.gradle.kts が見つからない")
         assertTrue(gradle.contains("applicationId = \"com.musicwidget.app\""))
         assertTrue(gradle.contains("namespace = \"com.musicwidget.app\""))
-        // 移植元の com.musicwidget.app が残っていない。
+
+        // Manifest のコンポーネント（.MainActivity など）が、同じパッケージに実在する。
         val src = listOf(File("src/main/java"), File("app/src/main/java"))
             .first { it.isDirectory }
-        src.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { file ->
-            assertFalse(
-                "${file.name} に移植元のパッケージ名が残っている",
-                file.readText().contains("com.musicwidget.app")
+        val pkg = File(src, "com/musicwidget/app")
+        assertTrue("Kotlin のパッケージが違う", pkg.isDirectory)
+        val components = Regex("android:name=\"\\.([A-Za-z0-9_]+)\"")
+            .findAll(manifest)
+            .map { it.groupValues[1] }
+            .toSet()
+        assertTrue("コンポーネントが見つからない", components.isNotEmpty())
+        for (component in components) {
+            assertTrue(
+                "Manifest の .$component に対応する Kotlin ファイルが無い",
+                File(pkg, "$component.kt").isFile
             )
         }
+
+        // 旧β版の applicationId（移植元）が、公開版のソースに混入していない。
+        val oldPackage = "com.uraaaaan.applemusicwidget"
+        src.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { file ->
+            assertFalse(
+                "${file.name} に旧β版のパッケージ名が残っている",
+                file.readText().contains(oldPackage)
+            )
+        }
+        assertFalse("Manifest に旧β版のパッケージ名が残っている", manifest.contains(oldPackage))
+        assertFalse("Gradle に旧β版のパッケージ名が残っている", gradle.contains(oldPackage))
     }
 
     @Test

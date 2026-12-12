@@ -130,7 +130,8 @@ class WidgetV32B14Test {
         assertFalse("自動再試行が残っている", src.contains("bumpRetry"))
         assertFalse(src.contains("LyricsSource.MAX_RETRIES"))
         assertTrue(src.contains("LyricsSource.MAX_REQUESTS_PER_SESSION"))
-        assertTrue("セッションの試行状態が無い", src.contains("sessionAttempted"))
+        // v3.2.1: 試行状態は曲ごとの FetchSession が持つ。
+        assertTrue("セッションの試行状態が無い", src.contains("fetchSession.attempted"))
         assertTrue("429 / 503 の判定が無い", src.contains("LyricsSource.isRetryable"))
     }
 

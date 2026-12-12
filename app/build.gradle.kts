@@ -14,15 +14,25 @@ plugins {
  *   （build 成果物なので Git には入らない）。
  * - 初期段階なので、脆弱性を検出しても通常のビルドは失敗させない。
  *   `failBuildOnCVSS = 11` は「CVSS の最大 10 を超えるので失敗しない」の意。
- * - NVD の API キーは環境変数 `NVD_API_KEY`（CI では Secretsから読む。
- *   ソースには書かない。未設定でも動くが、NVD の取得が遅くなることがある。
+ * - NVD の API キーは環境変数 `NVD_API_KEY`（CI では GitHub Secrets から
+ *   環境変数で渡す。ソースには書かない。未設定でも動くが、NVD の取得が遅くなる）。
+ * - 脆弱性を検出しただけではビルドを失敗させない（failBuildOnCVSS = 11）。
+ *   ただし、スキャン自体の実行エラー（DB 取得失敗・クラッシュ等）は Gradle の
+ *   タスク失敗になるので、CI でも失敗として検出される。
+ *
+ * v3.2.1: 検査範囲。
+ *  - `releaseRuntimeClasspath` と `debugRuntimeClasspath` を対象にする
+ *    （debug は Debug APK に入る依存。リリースと同じく通常のアプリ依存だけ）。
+ *  - テスト専用の依存（testImplementation: JUnit / Robolectric）と、Gradle の
+ *    プラグイン自体は対象外（アプリの APK には入らないため）。
+ *  - 無条件で除外する設定は入れない（検出した脆弱性はレポートに残す）。
  */
 dependencyCheck {
     formats = listOf("HTML", "JSON")
     outputDirectory.set(layout.buildDirectory.dir("reports/dependency-check"))
     failBuildOnCVSS = 11.0f
     // アプリの依存と、Android のビルドで使う設定を対象にする。
-    scanConfigurations = listOf("releaseRuntimeClasspath")
+    scanConfigurations = listOf("releaseRuntimeClasspath", "debugRuntimeClasspath")
     nvd {
         apiKey = System.getenv("NVD_API_KEY").orEmpty()
     }
@@ -32,10 +42,15 @@ dependencyCheck {
  * 固定の署名鍵。v1.4 以降の APK はすべて同じ証明書で署名されるので、
  * 一度入れたアプリをアンインストールせずに上書き更新できる。
  *
- * CI (GitHub Actions) では Secrets の SIGNING_KEYSTORE_B64 / SIGNING_STORE_PASS /
- * SIGNING_KEY_ALIAS / SIGNING_KEY_PASS が env として渡る。ローカルでは
- * SIGNING_KEYSTORE_PATH で .jks を直接指してもよい。何も無いときは
- * debug の既定鍵（使い捨て）になり、リリースは未署名のままになる。
+ * このリポジトリの CI (GitHub Actions) は署名用 Secrets を渡さず、Release APK も
+ * 作らない（`.github/workflows/build.yml` はテスト・Lint・Debug APK・
+ * Dependency-Check だけ）。署名済みの Release APK は、SIGNING_KEYSTORE_B64 /
+ * SIGNING_STORE_PASS / SIGNING_KEY_ALIAS / SIGNING_KEY_PASS を環境変数として
+ * 渡した手元で作る。ローカルでは SIGNING_KEYSTORE_PATH で .jks を直接指してもよい。
+ *
+ * v3.2.1: 署名鍵が無いときに debug の既定鍵でごまかさず、Release の作成
+ * （packageRelease）を直前で停止する（下の requireReleaseKey 相当の処理）。
+ * debug ビルドだけは、署名鍵が無ければ従来どおり debug の既定鍵で作る。
  */
 val keystoreBase64: String? = System.getenv("SIGNING_KEYSTORE_B64")
 val keystorePathEnv: String? = System.getenv("SIGNING_KEYSTORE_PATH")
@@ -176,8 +191,18 @@ android {
         //  - デザイン画面のアコーディオンは、タブ移動・One UI ⇔ M3 切替で閉じる。
         // v3.2（正式版）: 本人の指定で ChatGPT の版指定は使わず、β版・公開版とも
         // versionCode 52 / versionName "3.2" にそろえる（強制アップデート）。
-        versionCode = 52
-        versionName = "3.2"
+        //
+        // v3.2.1（2026-12-12 の本人指定）:
+        //  - 設定 > その他 > ラボ「間奏を自動検知する」（既定 OFF）。歌詞に間奏の
+        //    印が無くても、長い前奏・行と行の長い間は現在行に「・・・」を出す。
+        //  - 設定 > アプリテーマ > カスタムの色を HSV / RGB の両方で選べるように
+        //    （バーの背景は実際の色グラデーション）。
+        //  - 起動時にデザインのアコーディオンが開いたままにならない。
+        //  - One UI 2×2 の下部グラデーションを白 / 黒 / ジャケット / カスタムから選べる。
+        //  - 明るい背景の黒文字がにじむ問題を修正（影と幕の透け）。
+        // versionCode は v3.2 の 52 の次。
+        versionCode = 53
+        versionName = "3.2.1"
     }
 
     signingConfigs {
@@ -202,7 +227,7 @@ android {
             // v3.2（セキュリティ監査）: 署名鍵が無いときに debug 鍵で署名しない。
             // 以前は debug 鍵へ落ちていたため、配布物が「別の鍵で署名された
             // リリース」になり、上書きインストールもできなかった。いまは
-            // packageRelease の直前で止める（下の requireReleaseKey）。
+            // packageRelease の直前で止める（このファイルの下の doFirst）。
             if (fixedKey != null) signingConfig = signingConfigs.getByName("fixed")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

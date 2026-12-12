@@ -18,12 +18,14 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * v3.2-bate12: 曲送り直後に「ジャケ写が届くまで描かない」ための純粋な判断。
@@ -107,6 +109,152 @@ object WidgetUpdater {
      * 純正ウィジェットと同じ、わずかに青みのある黒。
      */
     internal val STOCK_INK_DARK = 0xFF1B1B1F.toInt()
+
+    /**
+     * v3.2.1: One UI 2×2 の下部グラデーション（幕）の見た目。
+     *
+     * @param tint 幕の色（0xRRGGBB。不透明度は [alpha]）
+     * @param alpha 一番下での不透明度（0..255）。0 は「幕なし」
+     * @param ink 文字・アイコンの色（設定の白 / 黒を優先し、自動なら実際の背景で判定）
+     * @param dark 幕が暗い（白文字）かどうか。▶ の丸と記号の色に使う
+     * @param mode 選ばれている色（白 / 黒 / ジャケット / カスタム）
+     * @param contrast 選んだ文字色の、文字帯で測った最低コントラスト比
+     * @param on 幕を描くか。false は強さ 0%（ジャケ写そのまま）
+     * @param veilArt 下側にぼかしたジャケ写を重ねるか
+     */
+    internal data class StockVeil(
+        val tint: Int,
+        val alpha: Int,
+        val ink: Int,
+        val dark: Boolean,
+        val mode: String,
+        val contrast: Float = 0f,
+        val on: Boolean = true,
+        val veilArt: Boolean = true
+    )
+
+    /**
+     * v3.2.1: One UI 2×2 の幕（下部グラデーション）の色・濃さ・文字色。
+     *
+     * 設定（設定 > デザイン > 下部グラデーション）が未設定のときは、従来の
+     * 見た目に合わせて「文字色の設定（白 / 黒）とガラスの明るさ」から白・黒を選ぶ。
+     *
+     * v3.2.1 の修正:
+     *  - **文字色は、設定の「白」「黒」を最優先**（自動のときだけ判定する）。
+     *  - 幕は下半分（5割）から。濃さは「強さ」スライダー（0..100%）で決まり、
+     *    **0% は幕もぼかしもなし**（ジャケ写そのまま。文字色はジャケ写の明るさから）。
+     *  - 「ジャケット」は単色を塗らず、下半分にぼかしたジャケ写を溶かし、
+     *    読みやすいほうの白 / 黒の薄い陰影を強さに応じて添える。
+     * 本番（ウィジェット）とプレビューは、必ずこの1か所を使う。
+     */
+    internal fun stockVeil(context: Context, art: Bitmap?): StockVeil {
+        // 設定の文字色。「白」「黒」は絶対優先、自動のときだけ背景から決める。
+        val forcedInk = when (WidgetPrefs.textInk(context)) {
+            WidgetPrefs.INK_WHITE -> TintInk.WHITE
+            WidgetPrefs.INK_BLACK -> STOCK_INK_DARK
+            else -> null
+        }
+        val legacyDark = when (forcedInk) {
+            TintInk.WHITE -> true
+            STOCK_INK_DARK -> false
+            else -> GlassStyle.surface(context, art)?.darkSurface ?: true
+        }
+        val mode = WidgetPrefs.effectiveStockGradient(context, legacyDark)
+        val strength = WidgetPrefs.stockGradientStrength(context)
+        val backdrop = TintInk.veilBackdrop(art)
+
+        // 強さ 0%（または未設定で 0）: 幕も下半分のぼかしも乗せず、ジャケ写そのまま。
+        if (strength <= 0) {
+            val auto = TintInk.chooseInk(
+                tint = 0x000000,
+                baseAlpha = 0,
+                backdrop = backdrop,
+                art = art
+            )
+            val ink = forcedInk ?: auto.ink
+            return StockVeil(
+                tint = 0x000000,
+                alpha = 0,
+                ink = ink,
+                dark = ink == TintInk.WHITE,
+                mode = mode,
+                contrast = TintInk.contrastFor(ink, 0x000000, 0, backdrop, art, veilArt = false),
+                on = false,
+                veilArt = false
+            )
+        }
+
+        fun scaled(alpha: Int): Int =
+            (alpha * strength / 100f).roundToInt().coerceIn(0, 255)
+
+        val album = mode == WidgetPrefs.STOCK_GRADIENT_ALBUM
+        val tint: Int
+        val peak: Int
+        val choice: TintInk.InkChoice
+        if (album) {
+            // 単色の抽出色は塗らない。下半分にぼかしたジャケ写を溶かし、
+            // 「黒い陰影＋白文字」と「白い陰影＋濃い文字」の読みやすいほうを使う。
+            val darkAlpha = scaled((TintInk.DARK_VEIL_ALPHA * ALBUM_SHADE).roundToInt())
+            val lightAlpha = scaled((TintInk.LIGHT_VEIL_ALPHA * ALBUM_SHADE).roundToInt())
+            val darkChoice = TintInk.chooseInk(0x000000, darkAlpha, backdrop, art)
+            val lightChoice = TintInk.chooseInk(0xFFFFFF, lightAlpha, backdrop, art)
+            // 白文字なら黒い陰影、濃い文字なら白い陰影。自動なら読みやすいほう。
+            val useDarkShade = when (forcedInk) {
+                TintInk.WHITE -> true
+                STOCK_INK_DARK -> false
+                else -> darkChoice.ratio >= lightChoice.ratio
+            }
+            if (useDarkShade) {
+                tint = 0x000000
+                peak = darkAlpha
+                choice = darkChoice
+            } else {
+                tint = 0xFFFFFF
+                peak = lightAlpha
+                choice = lightChoice
+            }
+        } else {
+            val rawTint = when (mode) {
+                WidgetPrefs.STOCK_GRADIENT_WHITE -> 0xFFFFFF
+                WidgetPrefs.STOCK_GRADIENT_CUSTOM ->
+                    WidgetPrefs.stockGradientColor(context) and 0xFFFFFF
+                else -> 0x000000
+            }
+            tint = rawTint
+            peak = scaled(
+                if (TintInk.isLight(rawTint)) TintInk.LIGHT_VEIL_ALPHA
+                else TintInk.DARK_VEIL_ALPHA
+            )
+            choice = TintInk.chooseInk(rawTint, peak, backdrop, art)
+        }
+
+        val ink = forcedInk ?: choice.ink
+        // 明るい幕では、黒文字の輪郭がジャケ写の柄に混ざらないようぼかしを敷かない。
+        // 「ジャケット」はぼかしそのものが幕なので、いつも敷く。
+        val veilArt = album || !TintInk.isLight(tint)
+        return StockVeil(
+            tint = tint,
+            alpha = peak,
+            ink = ink,
+            dark = ink == TintInk.WHITE,
+            mode = mode,
+            contrast = if (ink == choice.ink) {
+                choice.ratio
+            } else {
+                TintInk.contrastFor(ink, tint, peak, backdrop, art, veilArt)
+            },
+            on = true,
+            veilArt = veilArt
+        )
+    }
+
+    /**
+     * v3.2.1: 「ジャケット」モードの陰影の強さ（[TintInk.DARK_VEIL_ALPHA] に対する割合）。
+     *
+     * 単色で塗らず、ぼかしたジャケ写を主役にするため、陰影は薄めにする。
+     * 実際の濃さは、この値に「強さ」スライダー（0..100%）を掛けて決める。
+     */
+    internal const val ALBUM_SHADE = 0.72f
 
     /** M3 2×2 の外側余白（widget_m3_2x2.xml の padding と揃える）。
      *  v3.1-beta9: 案3（左に大きなジャケ写・右に縦一列のボタン）でも 6dp のまま。
@@ -217,6 +365,33 @@ object WidgetUpdater {
 
     /** v3.2-bate11: 待っている間に歌詞の行が変わったか（スキップしても絵を抜かない）。 */
     private val pendingLyric = AtomicBoolean(false)
+
+    // ------------------------------------- v3.2.1: 更新失敗の再試行 --//
+
+    private const val TAG = "WidgetUpdater"
+
+    /** 1回の要求で、連続して再試行する回数（短時間連打を防ぐ上限）。 */
+    internal const val PROGRESS_MAX_RETRIES = PlaybackUpdatePolicy.MAX_PROGRESS_RETRIES
+
+    /** 再試行の間隔（1回目 300ms、以降 1秒ずつ増やす）。 */
+    internal const val PROGRESS_RETRY_BASE_MS = PlaybackUpdatePolicy.BASE_RETRY_MS
+
+    /** 送信結果を受け取るコールバック（メインスレッドで呼ぶ）。 */
+    private val progressResultLock = Any()
+    private val progressResultCallbacks = ArrayList<(Boolean) -> Unit>()
+
+    /** 連続失敗の回数（成功で 0 に戻す）。 */
+    private val progressRetryCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** 再試行の予約（1本だけ）。 */
+    private val progressRetryHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val progressRetryPosted = AtomicBoolean(false)
+
+    /** フェードが終わらずにタイムアウトした回数（通常の更新が通ったら 0 に戻す）。 */
+    private val fadeTimeoutRounds = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** フェードのタイムアウト後に、保留中の歌詞を送り直す上限（無限ループ防止）。 */
+    internal const val FADE_TIMEOUT_REQUEUE_MAX = PlaybackUpdatePolicy.MAX_FADE_TIMEOUT_REQUEUE
 
     /** v3.1-beta8: 2×2 でジャケ写と曲名の間に空ける隙間（dp）。 */
     internal const val M3_SQUARE_TITLE_GAP_DP = 7f
@@ -495,7 +670,17 @@ object WidgetUpdater {
     }
 
     /** アーティスト名は曲名より一段薄く（同じ色の 70%）。 */
-    internal fun artistInk(ink: Int): Int = (ink and 0x00FFFFFF) or (0xB3 shl 24)
+    internal fun artistInk(ink: Int): Int =
+        (ink and 0x00FFFFFF) or ((if (ink == INK_WHITE) 0xCC else 0xF0) shl 24)
+
+    /**
+     * v3.2.1: 前後の歌詞の濃さ。
+     *
+     * 現在行より薄く見せるが、明るい幕の上の黒文字は半透明だと細く滲んで
+     * 見えるので、黒は 77%、白は 65% にとどめる（以前は 56%）。
+     */
+    internal fun secondaryLyricInk(ink: Int): Int =
+        (ink and 0x00FFFFFF) or ((if (ink == INK_WHITE) 0xA6 else 0xC4) shl 24)
 
     /**
      * v3.1-beta1: 1行の操作列の高さ（dp）。ジャケ写の一辺の 52%（26〜34dp）。
@@ -1891,23 +2076,21 @@ object WidgetUpdater {
         // v3.2-bate11: One UI の 2×2 だけ「純正寄り」デザイン（全面ジャケ写）。
         // 他のサイズ（1×2〜1×4 / 2×3 / 2×4）と Material 3 は従来のまま。
         //
-        // 幕（下のグラデーション）の色は、文字色の設定とガラスのトーンに合わせる:
+        // 幕（下のグラデーション）の色は、v3.2.1 から「デザイン > 下部グラデーション」
+        // で選ぶ（白 / 黒 / ジャケット / カスタム）。未設定のときだけ、以前の
+        // 見た目に合わせて文字色の設定とガラスのトーンから決める:
         //  - 自動  : ガラスの色が黒系なら黒い幕＋白文字、白系なら白い幕＋濃い文字
         //  - 白    : 黒い幕＋白文字
         //  - 黒    : 白い幕＋濃い文字
+        // 文字色は、どの色を選んでも幕の輝度で白 / 黒を決める（[TintInk]）。
         // ================================================================
         val stock = !m3 && twoRows && variant.widthDp < 200f
-        // forcedInk は「実際の色」（Int?）。設定値（auto / white / black）と比べる。
-        val stockDarkScrim = when (WidgetPrefs.textInk(context)) {
-            WidgetPrefs.INK_BLACK -> false
-            WidgetPrefs.INK_WHITE -> true
-            else -> glass?.darkSurface ?: true
-        }
-        val stockInk = if (stockDarkScrim) INK_WHITE else STOCK_INK_DARK
-        val stockTint = if (stockDarkScrim) 0x000000 else 0xFFFFFF
-        // v3.2-bate12: 本人の「グラデもう少し強くても良い」を受けて、幕を一段濃くする
-        // （黒 230→242 / 白 217→232）。文字の可読性が上がり、上端は今までどおり溶ける。
-        val stockAlpha = if (stockDarkScrim) 0xF2 else 0xE8
+        // v3.2.1: 幕の色・濃さ・文字色は [stockVeil] 1か所で決める（プレビューも同じ）。
+        val veil = stockVeil(context, art)
+        val stockDarkScrim = veil.dark
+        val stockInk = veil.ink
+        val stockTint = veil.tint
+        val stockAlpha = veil.alpha
 
         // v2.0 ジャケ写ぼかし: 背景の層そのものが写真になる（One UI だけ）。
         // M3 はカラーの仕組みが別なので、この選択でも M3 の面を描いたまま。
@@ -2216,6 +2399,9 @@ object WidgetUpdater {
                         saturation = saturation,
                         tint = stockTint,
                         tintAlpha = stockAlpha,
+                        // v3.2.1: ぼかしを敷くかは、幕を決めたのと同じ判定（[veil]）を使う。
+                        // 強さ 0% は幕もぼかしも描かない（ジャケ写そのまま）。
+                        veilArt = veil.veilArt,
                         rim = oneUiRimEnabled(context)
                     )
                 )
@@ -2334,7 +2520,7 @@ object WidgetUpdater {
             // v3.2-bate9: 現在行は1枚の TextView（ViewFlipper と切り替えアニメは廃止）。
             //  色・太さ・行間・上下の余白は XML 側で整え、ここでは文字と色だけを入れる
             //  （静止していても読みやすいバランスを崩さないため、大きさも固定）。
-            val otherInk = (ink and 0x00FFFFFF) or (0x8F shl 24)
+            val otherInk = secondaryLyricInk(ink)
             val nowInk = (ink and 0x00FFFFFF) or (0xFF shl 24)
             // v3.2-bate5: 現在の行は最大2行に折り返すので、狭い 2×2 では
             // 1行あたりを少し小さくして、前・現在（2行）・次とボタンが
@@ -2695,41 +2881,135 @@ object WidgetUpdater {
      * v3.2-bate2: 歌詞は 0.25 秒ごとに見ているが、**行が変わったときだけ**
      * 描き直す（[lyricChanged]）。バーは従来どおり 1秒おき。
      */
-    fun updateProgressOnly(context: Context, lyricChanged: Boolean = false) {
-        if (!WidgetPrefs.showProgress(context) && !WidgetPrefs.showLyrics(context)) return
+    /**
+     * v3.2.1: 更新結果のコールバックを受け取れる版。
+     *
+     * [onResult] は **実際にウィジェットへ送れたときだけ true** で呼ぶ
+     * （対象のウィジェットが無いときは「送るものが無い」ので true）。
+     * 呼び出し側（ティッカー）は、これが true のときにだけ「もう出した行」を
+     * 確定する。以前は要求する前に確定していたため、送信に失敗しても
+     * 次の行が来るまで再要求されず、歌詞が止まって見えた。
+     */
+    fun updateProgressOnly(
+        context: Context,
+        lyricChanged: Boolean = false,
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        if (!WidgetPrefs.showProgress(context) && !WidgetPrefs.showLyrics(context)) {
+            deliverProgressResult(onResult, false)
+            return
+        }
         val app = context.applicationContext
         // v3.2-bate12: 合成フレームの列の最中は 1秒ティック（バー・歌詞）を
         // 送らない。途中で別の RemoteViews を送ると、フレーム列が途切れて
         // 「パッと切り替わる」ように見える。終わってから1回だけ送り直す。
         if (WidgetTransition.isFadeActive()) {
             if (lyricChanged) pendingLyric.set(true)
+            Log.i(TAG, "progress skipped: fade active (lyric pending=$lyricChanged)")
             if (fadeProgressPending.compareAndSet(false, true)) retryLyricsAfterFade(app)
+            deliverProgressResult(onResult, false)
             return
         }
         // v3.2-bate11: 歌詞の行が変わったことを、実行待ちの間に落とさない。
         if (lyricChanged) pendingLyric.set(true)
         // すでに1件待っていれば、それは最新の状態を読むので追加しない
         // （0.25秒ごとのティッカーでキューが溜まらないように）。
-        if (!progressQueued.compareAndSet(false, true)) return
-        updateExecutor.execute {
-            // 先にフラグを戻す。実行中に新しい行が来たら、それは次のジョブが
-            // 受ける（単一ワーカーなので順番は崩れない）。
-            progressQueued.set(false)
-            val wantsLyrics = pendingLyric.getAndSet(false)
-            try {
-                synchronized(pushLock) {
-                    val manager = AppWidgetManager.getInstance(app) ?: return@execute
-                    updateProgressProvider(
-                        app, manager, MusicWidgetProvider::class.java, Style.ONE_UI, wantsLyrics
-                    )
-                    updateProgressProvider(
-                        app, manager, MaterialMusicWidgetProvider::class.java, Style.M3, wantsLyrics
-                    )
-                }
-            } catch (ignored: Throwable) {
-                // 次のティックで追いつく。
-            }
+        // コールバックはその実行に相乗りさせる（結果を1つも取りこぼさない）。
+        synchronized(progressResultLock) {
+            onResult?.let { progressResultCallbacks += it }
+            if (!progressQueued.compareAndSet(false, true)) return
         }
+        try {
+            updateExecutor.execute {
+                // 先にフラグを戻す。実行中に新しい行が来たら、それは次のジョブが
+                // 受ける（単一ワーカーなので順番は崩れない）。
+                progressQueued.set(false)
+                val wantsLyrics = pendingLyric.getAndSet(false)
+                var delivered = false
+                try {
+                    synchronized(pushLock) {
+                        val manager = AppWidgetManager.getInstance(app)
+                        if (manager != null) {
+                            val oneUi = updateProgressProvider(
+                                app, manager, MusicWidgetProvider::class.java, Style.ONE_UI, wantsLyrics
+                            )
+                            val m3 = updateProgressProvider(
+                                app, manager, MaterialMusicWidgetProvider::class.java, Style.M3, wantsLyrics
+                            )
+                            delivered = oneUi || m3
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.i(TAG, "progress update failed: ${t.javaClass.simpleName}")
+                    delivered = false
+                }
+                if (!delivered) {
+                    // 歌詞の更新要求を落とさない（消費したあとでも戻す）。
+                    if (wantsLyrics) pendingLyric.set(true)
+                    scheduleProgressRetry(app)
+                } else {
+                    progressRetryCount.set(0)
+                    fadeTimeoutRounds.set(0)
+                    Log.i(TAG, "progress update sent")
+                }
+                finishProgress(delivered)
+            }
+        } catch (t: Throwable) {
+            // 実行できなかったときも、待っているコールバックを残さない。
+            progressQueued.set(false)
+            if (lyricChanged) pendingLyric.set(true)
+            Log.i(TAG, "progress update could not be queued: ${t.javaClass.simpleName}")
+            finishProgress(false)
+        }
+    }
+
+    /** コールバックを1つだけメインスレッドで呼ぶ。 */
+    private fun deliverProgressResult(onResult: ((Boolean) -> Unit)?, delivered: Boolean) {
+        if (onResult == null) return
+        try {
+            progressRetryHandler.post { onResult(delivered) }
+        } catch (t: Throwable) {
+            // ハンドラが使えなくても（テスト等）、結果は落とさない。
+        }
+    }
+
+    /** 実行待ちだったすべてのコールバックに結果を配る。 */
+    private fun finishProgress(delivered: Boolean) {
+        val callbacks = synchronized(progressResultLock) {
+            val copy = ArrayList<(Boolean) -> Unit>(progressResultCallbacks)
+            progressResultCallbacks.clear()
+            copy
+        }
+        for (callback in callbacks) deliverProgressResult(callback, delivered)
+    }
+
+    /**
+     * v3.2.1: 送信に失敗したときの再試行。
+     *
+     * 回数（[PROGRESS_MAX_RETRIES]）と間隔（[PROGRESS_RETRY_BASE_MS] から増やす）に
+     * 上限を置き、短時間の連打や無限ループにしない。ウィジェットが置かれて
+     * いない・プロバイダが無い場合は、呼び出し側が「送るものが無い」を成功として
+     * 返すのでここには来ない。
+     */
+    private fun scheduleProgressRetry(app: Context) {
+        val attempt = progressRetryCount.incrementAndGet()
+        if (!PlaybackUpdatePolicy.shouldRetry(attempt)) {
+            Log.i(TAG, "progress retry exhausted ($attempt)")
+            return
+        }
+        if (!progressRetryPosted.compareAndSet(false, true)) return
+        val delay = PlaybackUpdatePolicy.retryDelayMs(attempt)
+        Log.i(TAG, "progress update failed; retry $attempt in ${delay}ms")
+        progressRetryHandler.postDelayed({
+            progressRetryPosted.set(false)
+            try {
+                if (WidgetPrefs.showLyrics(app) || WidgetPrefs.showProgress(app)) {
+                    updateProgressOnly(app, lyricChanged = true)
+                }
+            } catch (t: Throwable) {
+                Log.i(TAG, "progress retry skipped: ${t.javaClass.simpleName}")
+            }
+        }, delay)
     }
 
     // v3.2-bate4: 純粋な JVM テスト（Looper の無い環境）でも WidgetUpdater を
@@ -2767,8 +3047,26 @@ object WidgetUpdater {
                         // 立ったままになり、以後 compareAndSet(false, true) が
                         // 通らない＝フェード後の歌詞の送り直しが二度と走らない
                         // （時間が経つと歌詞が止まる、の原因のひとつ）。
+                        //
+                        // v3.2.1: 保留を立ててフラグを戻すだけでは、次の行が
+                        // 変わるまで送り直されない（フェードが詰まると止まる）。
+                        // 上限付きで、保留中の歌詞を送り直す（ループはしない）。
                         pendingLyric.set(true)
                         fadeProgressPending.set(false)
+                        val round = fadeTimeoutRounds.incrementAndGet()
+                        Log.i(TAG, "fade did not settle (timeout $round)")
+                        if (PlaybackUpdatePolicy.shouldRequeueAfterFadeTimeout(round) &&
+                            (WidgetPrefs.showLyrics(app) || WidgetPrefs.showProgress(app))
+                        ) {
+                            lyricRetryHandler.postDelayed({
+                                if (token != lyricRetryToken) return@postDelayed
+                                try {
+                                    updateProgressOnly(app, lyricChanged = true)
+                                } catch (t: Throwable) {
+                                    Log.i(TAG, "fade timeout requeue failed: ${t.javaClass.simpleName}")
+                                }
+                            }, 400L * round)
+                        }
                     }
                     return@postDelayed
                 }
@@ -2790,18 +3088,22 @@ object WidgetUpdater {
         style: Style,
         /** v3.2-bate2: 歌詞の行が変わったとき true（歌詞を描き直す）。 */
         lyricChanged: Boolean = false
-    ) {
+    ): Boolean {
         val ids = try {
             manager.getAppWidgetIds(ComponentName(context, provider))
         } catch (e: Exception) {
-            return
+            // 取れないときは「送るものが無い」とみなす（毎回の失敗で再試行しない）。
+            return true
         }
-        if (ids.isEmpty()) return
+        if (ids.isEmpty()) return true
+        // 送れた数・試した数（すべて失敗したときだけ再試行する）。
+        var attempted = 0
+        var succeeded = 0
         val fraction = NowPlaying.progressFraction()
         val barOn = WidgetPrefs.showProgress(context)
         val lyricsOn = WidgetPrefs.showLyrics(context)
         // v3.2: 歌詞だけを更新したいときは、長さが分からなくても続ける。
-        if (fraction < 0f && !lyricsOn) return
+        if (fraction < 0f && !lyricsOn) return true
         // いま置かれているウィジェットの実寸（dp）からバーの幅を出す。
         val m3 = style == Style.M3
         for (id in ids) {
@@ -2841,12 +3143,15 @@ object WidgetUpdater {
                 // map・歌詞用の縮小寸法）で送れば One UI でも確実に届く。
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     try {
+                        attempted++
                         manager.updateAppWidget(
                             id,
                             lyricUpdateViews(context, style, options)
                         )
+                        succeeded++
                     } catch (e: Exception) {
-                        // 次の行の更新で追いつく。
+                        // このウィジェットは失敗。ほかのウィジェット / 再試行で追いつく。
+                        Log.i(TAG, "lyric update failed: ${e.javaClass.simpleName}")
                     }
                     continue
                 }
@@ -2902,9 +3207,12 @@ object WidgetUpdater {
                         continue
                     }
                     try {
+                        attempted++
                         manager.partiallyUpdateAppWidget(id, views)
+                        succeeded++
                     } catch (e: Exception) {
                         // ランチャーによっては部分更新を持たない。次の全体更新で追いつく。
+                        Log.i(TAG, "canvas partial update failed: ${e.javaClass.simpleName}")
                     }
                     continue
                 }
@@ -2952,11 +3260,16 @@ object WidgetUpdater {
                 )
             }
             try {
+                attempted++
                 manager.partiallyUpdateAppWidget(id, views)
+                succeeded++
             } catch (e: Exception) {
                 // ランチャーによっては部分更新を持たない。次の全体更新で追いつく。
+                Log.i(TAG, "progress partial update failed: ${e.javaClass.simpleName}")
             }
         }
+        // 試したものがすべて失敗したときだけ false（再試行の対象）。
+        return attempted == 0 || succeeded > 0
     }
 
     /** v3.2-bate3: 実際のセル寸法（分かるときだけ）。キャンバスの当たり判定補正用。 */

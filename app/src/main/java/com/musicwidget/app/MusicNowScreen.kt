@@ -237,31 +237,36 @@ private fun MusicNowHero(
                 }
                 Spacer(Modifier.height(2.dp))
                 val parts = durationParts(snapshot.totalSeconds)
+                // v3.2.1: 数字と単位の**ベースライン**を揃える。
+                // 以前は小さい単位を `padding(bottom = …)` で持ち上げていたため、
+                // フォントや端末密度で底辺がずれて「35分」が浮いていた（実機スクショ）。
+                // 同じ行の中でサイズが違っても、行の基準線で一直線に並べる。
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         parts.first.toString(),
                         style = MaterialTheme.typography.displayLarge.copy(fontSize = 52.sp),
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.alignByBaseline()
                     )
                     Text(
                         stringRes(R.string.music_now_hours_unit),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 3.dp, bottom = 10.dp)
+                        modifier = Modifier.padding(start = 3.dp).alignByBaseline()
                     )
                     Text(
                         parts.second.toString(),
                         style = MaterialTheme.typography.displaySmall.copy(fontSize = 34.sp),
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(start = 10.dp)
+                        modifier = Modifier.padding(start = 10.dp).alignByBaseline()
                     )
                     Text(
                         stringRes(R.string.music_now_minutes_unit),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 3.dp, bottom = 6.dp)
+                        modifier = Modifier.padding(start = 3.dp).alignByBaseline()
                     )
                 }
             }

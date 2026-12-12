@@ -62,7 +62,9 @@
         android:paddingTop="10dp"
         android:paddingBottom="13dp">
 
-        <!-- 曲名（2行まで）＋白文字用の影違い。 -->
+        <!-- 曲名（2行まで）。
+             v3.2.1: 影は付けない。黒文字のときに暗い影が残って輪郭が
+             太って滲むため（幕の濃さで可読性は確保する）。 -->
         <FrameLayout
             android:id="@+id/widget_title_row"
             android:layout_width="match_parent"
@@ -90,11 +92,7 @@
                 android:textColor="@color/widget_text"
                 android:maxLines="2"
                 android:ellipsize="end"
-                android:includeFontPadding="false"
-                android:shadowColor="#B3000000"
-                android:shadowDx="0"
-                android:shadowDy="1"
-                android:shadowRadius="6" />
+                android:includeFontPadding="false" />
         </FrameLayout>
 
         <TextView
@@ -120,10 +118,6 @@
             android:fontFamily="sans-serif"
             android:includeFontPadding="false"
             android:maxLines="1"
-                android:shadowColor="#B3000000"
-            android:shadowDx="0"
-            android:shadowDy="1"
-            android:shadowRadius="5"
             android:textColor="@color/widget_text"
             android:textSize="11.5sp"
             android:visibility="gone"
@@ -149,10 +143,6 @@
                 android:textColor="@color/widget_text"
                 android:textSize="9.5sp"
                 android:visibility="gone"
-                android:shadowColor="#B3000000"
-                android:shadowDx="0"
-                android:shadowDy="1"
-                android:shadowRadius="5"
                 />
 
             <TextView
@@ -166,10 +156,6 @@
                 android:maxLines="2"
                 android:textColor="@color/widget_text"
                 android:textSize="12sp"
-                android:shadowColor="#B3000000"
-                android:shadowDx="0"
-                android:shadowDy="1"
-                android:shadowRadius="5"
                 />
 
             <TextView
@@ -183,10 +169,6 @@
                 android:textColor="@color/widget_text"
                 android:textSize="9.5sp"
                 android:visibility="gone"
-                android:shadowColor="#B3000000"
-                android:shadowDx="0"
-                android:shadowDy="1"
-                android:shadowRadius="5"
                 />
         </LinearLayout>
 

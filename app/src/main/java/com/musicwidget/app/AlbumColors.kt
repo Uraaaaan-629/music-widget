@@ -29,6 +29,7 @@ object AlbumColors {
     private var cachedSource: Bitmap? = null
     private var cachedPalette: M3Style.Palette? = null
 
+
     /**
      * v3.1-beta3: 新スタイル用の「鮮やかな色」。
      *
@@ -168,6 +169,73 @@ object AlbumColors {
     }
 
     /**
+     * v3.2.1: One UI 2×2 の下部グラデーション「ジャケット」用の色。
+     *
+     * ジャケ写のいちばん鮮やかな色の色相を借りて、輝度を 0.05〜0.18 に
+     * 収めた濃いトーンにする。暗すぎず（真っ黒に見えない）、明るすぎない
+     * （白文字が読める）色。ジャケ写が無い・色が取れないときは濃いグレー。
+     */
+    @Synchronized
+    fun stockTint(art: Bitmap?): Int {
+        val vivid = vivid(art) ?: return STOCK_TINT_FALLBACK
+        val hsv = FloatArray(3)
+        Color.colorToHSV(vivid.primary, hsv)
+        val base = Color.HSVToColor(
+            floatArrayOf(hsv[0], hsv[1].coerceIn(0.45f, 0.85f), 0.45f)
+        )
+        return TintInk.tuned(base, 0.05f, 0.18f)
+    }
+
+    /** ジャケ写から色が取れないときの、下部グラデーションの色。 */
+    private val STOCK_TINT_FALLBACK = 0xFF2A2430.toInt()
+
+    private var averageSource: Bitmap? = null
+    private var averageValue: Int? = null
+
+    /**
+     * v3.2.1: ジャケ写の代表色（不透明なピクセルの平均）。
+     *
+     * One UI 2×2 の幕（下部グラデーション）の下に何が敷かれるかを、文字色の
+     * コントラスト計算に使う。幕は不透明ではないので、幕の色だけではなく
+     * 「幕をジャケ写の上に重ねた結果」で白文字・濃い文字を選ぶ必要がある。
+     * ぼかしを敷く場合も平均色はほぼ同じなので、この1色で代表させる。
+     *
+     * ジャケ写が無い・透明だけのときは null（呼び出し側が固定の下地色を使う）。
+     */
+    @Synchronized
+    fun averageColor(art: Bitmap?): Int? {
+        if (art == null || art.width <= 0 || art.height <= 0) return null
+        if (averageSource === art) return averageValue
+        val small = if (art.width > 16 || art.height > 16) {
+            Bitmap.createScaledBitmap(art, 16, 16, false)
+        } else {
+            art
+        }
+        val pixels = IntArray(small.width * small.height)
+        small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
+        if (small !== art) small.recycle()
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        var count = 0
+        for (pixel in pixels) {
+            if (Color.alpha(pixel) < 40) continue
+            r += Color.red(pixel)
+            g += Color.green(pixel)
+            b += Color.blue(pixel)
+            count++
+        }
+        val value = if (count == 0) {
+            null
+        } else {
+            Color.rgb((r / count).toInt(), (g / count).toInt(), (b / count).toInt())
+        }
+        averageSource = art
+        averageValue = value
+        return value
+    }
+
+    /**
      * v2.0-beta2: One UI はジャケットから2色を作るのをやめた。
      * ジャケ写の色は [WidgetBackground.albumBlur] が本物の写真で出すので、
      * 抽出した色で面を塗るのは Material 3 の「ジャケ写カラー」([palette]) だけ。
@@ -189,6 +257,9 @@ object AlbumColors {
         val hsv = FloatArray(3)
         val pixels = IntArray(small.width * small.height)
         small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
+        // v3.2.1（追加レビュー）: 縮小のために作ったビットマップを解放する
+        // （曲が変わるたびに 24×24 が残り続けていた）。
+        if (small !== art) small.recycle()
         var opaque = 0
 
         for (pixel in pixels) {

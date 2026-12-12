@@ -95,9 +95,11 @@ class WidgetV32B15Test {
             src.contains("Intent.ACTION_SCREEN_OFF -> stopProgressTicker()")
         )
         // 描き直さないときも、必ず次を予約する（以前は return して予約し忘れていた）。
+        // v3.2.1: 予約は finally から scheduleNextTick() で1本だけ行う。
         val ticker = src.substringAfter("private val progressTicker")
             .substringBefore("/** 再生中で")
-        assertTrue("次のティックを予約していない", ticker.contains("mainHandler.postDelayed(this"))
+        assertTrue("次のティックを予約していない", ticker.contains("scheduleNextTick("))
+        assertTrue("finally で予約していない", ticker.contains("finally"))
         assertTrue("間隔が nextTickDelayMs でない", ticker.contains("ProgressSync.nextTickDelayMs"))
         assertFalse("早期 return で予約を飛ばしている", ticker.contains("stopProgressTickerIfNoTracking()"))
         // 曲が変わるときは、次の曲の長さも渡す（1回のしきい値に使う）。

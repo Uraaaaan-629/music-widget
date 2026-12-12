@@ -27,7 +27,10 @@ import java.util.TimeZone
  *  - `User-Agent` にアプリ名・バージョン・プロジェクトURL を入れる
  *  - リクエストは **直列**（同時に複数投げない）
  *  - リクエストの間を 300ms あける（スロットリング）
- *  - 429 / 503 は `Retry-After` を尊重して 1〜2 回だけ待って再試行する
+ *  - 429 / 503 は `Retry-After` を **クールダウンとして保存** し、その取得は
+ *    中止する（自動の再試行はしない）。クールダウン中は別の曲でも送らない。
+ *    待ち時間が上限を超えるときも切り詰めて叩き直さない。
+ *  - 応答はサイズ上限つきで読み、**上限で切れた応答は取得失敗**として扱う。
  * ようにした。
  *
  * このファイルは「取ってきた文字列をどう扱うか」だけを持ち、ネットワークと
@@ -45,6 +48,171 @@ object Lrc {
 
     /** `[mm:ss]` / `[mm:ss.xx]` / `[mm:ss.xxx]`（複数タグ可）。 */
     private val STAMP = Regex("\\[(\\d{1,4}):(\\d{1,2})(?:[.:](\\d{1,3}))?]")
+
+    // ------------------------------------------------ v3.2.1 間奏の自動検知 --
+
+    /**
+     * 間奏中に現在行へ出す文字。
+     *
+     * 「設定 > その他 > ラボ > 間奏を自動検知する」が ON のときだけ使う。
+     */
+    const val INTERLUDE_DOTS = "・・・"
+
+    /**
+     * 前奏とみなす長さ（ミリ秒）。
+     *
+     * 曲の頭から1行目の歌詞が始まるまでがこれ以上なら、そこまでをイントロ
+     * （間奏）として扱い、現在行に「・・・」を出す。
+     * v3.2.1: 10,000ms → **2,000ms**（ChargeClock 方式）。
+     */
+    const val INTERLUDE_INTRO_MS = 2_000L
+
+    /**
+     * 行と行の間を間奏とみなす長さ（ミリ秒）。
+     *
+     * 次の歌詞までの間がこれ以上あく行は、その間を間奏と考える。
+     * v3.2.1: 12,000ms → **8,000ms**（ChargeClock 方式）。
+     * 時刻タグだけの空行がある区間は、長さに関係なく間奏として扱う。
+     */
+    const val INTERLUDE_GAP_MS = 8_000L
+
+    /**
+     * 行が始まってから、間奏と判断するまで待つ時間（ミリ秒）。
+     *
+     * 行が出た直後に「・・・」へ切り替えないための猶予。歌の途中で
+     * 歌詞が不自然に消えたように見えない（歌い終わりの余韻を消さない）。
+     */
+    const val INTERLUDE_HOLD_MS = 6_000L
+
+    /**
+     * 行間の間奏で「・・・」に切り替えるのは、遅くとも次の歌詞のこれだけ前。
+     *
+     * [INTERLUDE_HOLD_MS] の猶予より、次の歌詞が近い場合に使う。次の歌詞が
+     * 出る直前に切り替わって「・・・」が一瞬だけ出る、ということが無いよう、
+     * 余裕を持って切り替える（ChargeClock 方式）。
+     */
+    const val INTERLUDE_SWITCH_BEFORE_NEXT_MS = 2_500L
+
+    /**
+     * 最初の「空でない」歌詞行の番号（無ければ -1）。
+     *
+     * 間奏の判定は、時刻タグだけ付いた空行を数えない。LRC には
+     * `[00:00.00]` のような本文の無い行が混ざることがあり、それを1行目として
+     * 数えると前奏・行間の長さが狂う。
+     */
+    fun firstLyricIndex(lines: List<LyricLine>): Int =
+        lines.indexOfFirst { it.text.isNotBlank() }
+
+    /**
+     * 再生位置までに始まっている、最後の「空でない」歌詞行（無ければ -1）。
+     *
+     * 現在行が時刻タグ付きの空行でも、その前の歌詞を基準にできるよう、
+     * [indexAt] が返した行から空行をさかのぼる。
+     */
+    fun lyricIndexBefore(lines: List<LyricLine>, positionMs: Long): Int {
+        var i = indexAt(lines, positionMs)
+        while (i >= 0 && lines[i].text.isBlank()) i--
+        return i
+    }
+
+    /** [index] より後にある、最初の「空でない」歌詞行（無ければ -1）。 */
+    fun lyricIndexAfter(lines: List<LyricLine>, index: Int): Int {
+        var i = index + 1
+        while (i < lines.size) {
+            if (lines[i].text.isNotBlank()) return i
+            i++
+        }
+        return -1
+    }
+
+    /**
+     * 曲頭の「イントロ」の最中か（最初の歌詞行が [INTERLUDE_INTRO_MS] 以上先）。
+     *
+     * 途中に時刻タグ付きの空行があっても、最初の「歌詞」行の時刻で判定する。
+     */
+    fun isIntroInterlude(lines: List<LyricLine>, positionMs: Long): Boolean {
+        val first = firstLyricIndex(lines)
+        if (first < 0) return false
+        val position = positionMs.coerceAtLeast(0L)
+        val firstTime = lines[first].timeMs
+        return firstTime >= INTERLUDE_INTRO_MS && position < firstTime
+    }
+
+    /**
+     * LRC の「時刻タグだけの空行」の区間に入っているか。
+     *
+     * `[01:23.45]` のように本文が空の行は、それ自体が間奏の印。その区間
+     * （連続する空行は1つの区間としてまとまる）では「・・・」を出す。
+     * ただし曲頭の空行（まだ歌詞が始まっていない）は、前奏の判定に任せる。
+     */
+    fun isBlankInterlude(lines: List<LyricLine>, positionMs: Long): Boolean {
+        val index = indexAt(lines, positionMs)
+        if (index < 0) return false
+        if (lines[index].text.isNotBlank()) return false
+        // 前に歌詞がある（＝曲の途中の空行）ときだけ、間奏として扱う。
+        return lyricIndexBefore(lines, positionMs) >= 0
+    }
+
+    /**
+     * 行間の間奏で「・・・」に切り替えるまでの猶予（ミリ秒）。
+     *
+     * [INTERLUDE_HOLD_MS] を基本に、次の歌詞の
+     * [INTERLUDE_SWITCH_BEFORE_NEXT_MS] 前までには必ず切り替わるよう短くする。
+     */
+    fun gapHoldMs(previousTimeMs: Long, nextTimeMs: Long): Long {
+        val gap = nextTimeMs - previousTimeMs
+        val latest = gap - INTERLUDE_SWITCH_BEFORE_NEXT_MS
+        return INTERLUDE_HOLD_MS.coerceAtMost(latest).coerceAtLeast(0L)
+    }
+
+    /**
+     * 長い行間の「前の歌詞・次の歌詞」の番号。行間とみなさないときは null。
+     *
+     * 現在行の番号ではなく **再生位置** から、前にある最後の歌詞行と、その後にある
+     * 最初の歌詞行を探す。間に時刻タグ付きの空行が何行あっても、その2行の
+     * 開始時刻の差だけで判定する。次の歌詞が無ければ判定しない。
+     *
+     * 歌い終わりの余韻を消さないよう、前の行が出てから [gapHoldMs] のあいだは
+     * 歌詞のまま（最大 [INTERLUDE_HOLD_MS]、次の歌詞の
+     * [INTERLUDE_SWITCH_BEFORE_NEXT_MS] 前まで）。
+     */
+    fun gapLyricPair(lines: List<LyricLine>, positionMs: Long): Pair<Int, Int>? {
+        val position = positionMs.coerceAtLeast(0L)
+        val prev = lyricIndexBefore(lines, position)
+        if (prev < 0) return null
+        val next = lyricIndexAfter(lines, prev)
+        if (next < 0) return null
+        if (lines[next].timeMs - lines[prev].timeMs < INTERLUDE_GAP_MS) return null
+        if (position - lines[prev].timeMs < gapHoldMs(lines[prev].timeMs, lines[next].timeMs)) {
+            return null
+        }
+        return prev to next
+    }
+
+    /**
+     * いまの行と次の行の間が「長い間」で、もう間奏に入っているか。
+     *
+     * @param index 使わない（再生位置から前後の歌詞行を求める。呼び出し側の
+     *              互換のために残している）
+     */
+    fun isGapInterlude(
+        lines: List<LyricLine>,
+        @Suppress("UNUSED_PARAMETER") index: Int,
+        positionMs: Long
+    ): Boolean = gapLyricPair(lines, positionMs) != null
+
+    /**
+     * いまが間奏中か。
+     *
+     * 3つのパターンのどれか:
+     *  1. イントロ（曲頭〜1行目の歌詞までが [INTERLUDE_INTRO_MS] 以上）
+     *  2. LRC の時刻タグだけの空行の区間
+     *  3. 空白行が無いときの、[INTERLUDE_GAP_MS] 以上の行間
+     */
+    fun isInterlude(lines: List<LyricLine>, index: Int, positionMs: Long): Boolean =
+        isIntroInterlude(lines, positionMs) ||
+            isBlankInterlude(lines, positionMs) ||
+            isGapInterlude(lines, index, positionMs)
 
     /** `[offset:+500]`（ミリ秒）。 */
     private val OFFSET = Regex("\\[offset:([+-]?\\d+)]", RegexOption.IGNORE_CASE)
@@ -108,24 +276,87 @@ object Lrc {
      * 現在の行に置く（歌い出しの直前に歌詞が消えないように）。
      *
      * @param shown 使う行数（2 = 現在と次のみ、3 = 前・現在・次）
+     * @param interlude v3.2.1: 間奏を自動検知する（ラボの設定が ON）。
+     *                  前奏が長いとき・行と行の間が長いときに、現在行へ
+     *                  [INTERLUDE_DOTS] を出す（OFF なら従来どおり）。
      */
-    fun window(lines: List<LyricLine>, positionMs: Long, shown: Int = 3): LyricWindow? {
+    fun window(
+        lines: List<LyricLine>,
+        positionMs: Long,
+        shown: Int = 3,
+        interlude: Boolean = false
+    ): LyricWindow? {
         if (lines.isEmpty()) return null
-        val index = indexAt(lines, positionMs)
+        val position = positionMs.coerceAtLeast(0L)
+        val index = indexAt(lines, position)
+        if (interlude) {
+            // v3.2.1: 3つのパターンをこの順で見る。
+            //  1. イントロ（1行目の歌詞が 2秒以上先）
+            //  2. LRC の時刻タグだけの空行の区間
+            //  3. 空行が無いときの、8秒以上の行間
+            // 1・3 は「空でない歌詞行」だけを基準にする（間に空行があっても崩れない）。
+            if (isIntroInterlude(lines, position)) {
+                val first = firstLyricIndex(lines)
+                val upcoming = if (first >= 0) lines[first].text else ""
+                return LyricWindow("", INTERLUDE_DOTS, if (shown >= 2) upcoming else "")
+            }
+            if (isBlankInterlude(lines, position)) {
+                // 空行の区間は、それ自体が間奏の印。前後の歌詞を添える。
+                val prev = lyricIndexBefore(lines, position)
+                val next = lyricIndexAfter(lines, prev)
+                return LyricWindow(
+                    prev = if (shown >= 3 && prev >= 0) lines[prev].text else "",
+                    current = INTERLUDE_DOTS,
+                    next = if (shown >= 2) textAt(lines, next) else ""
+                )
+            }
+            val gap = gapLyricPair(lines, position)
+            if (gap != null) {
+                // 前には直前の歌詞、現在行に「・・・」、次に次の歌詞。
+                return LyricWindow(
+                    prev = if (shown >= 3) lines[gap.first].text else "",
+                    current = INTERLUDE_DOTS,
+                    next = if (shown >= 2) lines[gap.second].text else ""
+                )
+            }
+        }
         if (index < 0) {
-            val current = lines.first().text
-            val next = lines.getOrNull(1)?.text.orEmpty()
-            return LyricWindow("", current, if (shown >= 2) next else "")
+            // v3.2.1: 曲の先頭が「時刻タグ付きの空行」でも、最初に出すのは歌詞。
+            // 空行をそのまま現在行にすると、1行目が始まるまで何も出ない。
+            val first = firstLyricIndex(lines)
+            if (first < 0) return LyricWindow("", "", "")
+            val after = if (shown >= 2) lyricIndexAfter(lines, first) else -1
+            return LyricWindow(
+                "",
+                lines[first].text,
+                textAt(lines, after)
+            )
         }
         // v3.2: shown=1 は「現在の行だけ」。前も次も返さない（One UI の
         // 2×3 / 2×4 を Material 3 と同じ1行表示にするため）。
         val current = lines[index].text
         if (current.isBlank()) {
             // 間奏などで空の行が来たら、直前の歌詞を残す（一瞬消えない）。
+            // v3.2.1: 次は `index + 1` ではなく、空行を飛ばした最初の歌詞。
             val previous = (index downTo 0).firstOrNull { lines[it].text.isNotBlank() }
-            val keep = previous?.let { lines[it].text }.orEmpty()
-            val next = if (shown >= 2) lines.getOrNull(index + 1)?.text.orEmpty() else ""
-            return LyricWindow("", keep, next)
+            if (previous != null) {
+                val next = if (shown >= 2) lyricIndexAfter(lines, index) else -1
+                return LyricWindow(
+                    "",
+                    lines[previous].text,
+                    textAt(lines, next)
+                )
+            }
+            // まだ一度も歌詞が出ていない（曲頭の空行だけ）。最初の歌詞を
+            // 「これから」として現在行に出す（index < 0 と同じ見え方）。
+            val upcoming = lyricIndexAfter(lines, index)
+            if (upcoming < 0) return LyricWindow("", "", "")
+            val after = if (shown >= 2) lyricIndexAfter(lines, upcoming) else -1
+            return LyricWindow(
+                "",
+                lines[upcoming].text,
+                textAt(lines, after)
+            )
         }
         val prev = if (shown >= 3) {
             (index - 1 downTo 0).firstOrNull { lines[it].text.isNotBlank() }
@@ -133,9 +364,24 @@ object Lrc {
         } else {
             ""
         }
-        val next = if (shown >= 2) lines.getOrNull(index + 1)?.text.orEmpty() else ""
+        // v3.2.1: 次の行が時刻タグ付きの空行でも、空でない歌詞を次に出す。
+        val next = if (shown >= 2) {
+            textAt(lines, lyricIndexAfter(lines, index))
+        } else {
+            ""
+        }
         return LyricWindow(prev, current, next)
     }
+
+    /**
+     * v3.2.1（追加レビュー）: 行番号 [index] の本文（範囲外・-1 は空）。
+     *
+     * `shown = 1` のときは「次の行」の番号が -1 になる。以前はこれを
+     * `Int?.let` で受けていたため、-1 のまま `lines[-1]` を読んで
+     * `IndexOutOfBoundsException` になっていた（1行表示のたびに落ちる）。
+     */
+    private fun textAt(lines: List<LyricLine>, index: Int): String =
+        if (index in lines.indices) lines[index].text else ""
 }
 
 /**
@@ -603,29 +849,95 @@ object LyricsRepository {
     // ------------------------------------------------- 再生セッションの状態 --
 
     /**
-     * v3.2: いま歌詞を取りに行っている曲のセッション。
+     * v3.2.1（最終レビュー）: 歌詞の取得セッション。**曲ごとに1つ**持つ。
      *
-     * 曲が切り替わったら新しいセッションとして扱い、それまでの「試行済み」
-     * 「送った回数」「429 / 503 を受けたか」をリセットする。曲名・アーティスト名を
-     * 保存して試行回数を管理することはしない（メモリ上のセッションだけ）。
+     * 以前はカウンターが1組だけで、曲Aの取得中に曲Bへ切り替えると、
+     * 遅れて返ってきた曲Aの処理が「曲Bのカウンター」を増やし、`/api/search` を
+     * 送ってしまうことがあった（曲Bの上限2回を先に使ってしまう）。
+     *
+     * 曲が切り替わったら前のセッションを [cancelled] にして、遅れて返ってきた
+     * 応答から追加のリクエストを送らない・新しい曲の状態を書き換えない。
+     * 曲名・アーティスト名は保存しない（メモリ上のセッションだけ）。
      */
-    @Volatile
-    private var sessionKey: String? = null
+    internal class FetchSession internal constructor(val key: String) {
+        /** このセッションの取得・中止を一貫させるためのロック。 */
+        private val slotLock = Any()
 
-    /** この曲のセッションで、もう取得処理を始めたか（自動の繰り返しを止める）。 */
-    @Volatile
-    private var sessionAttempted = false
+        /** この曲で実際に送った HTTP リクエストの数（最大 2）。 */
+        val requests = java.util.concurrent.atomic.AtomicInteger(0)
 
-    /** この曲のセッションで実際に送った HTTP リクエストの数（最大 2）。 */
-    private val sessionRequests = java.util.concurrent.atomic.AtomicInteger(0)
+        /** この曲で、もう取得処理を始めたか（自動の繰り返しを止める）。 */
+        @Volatile
+        var attempted = false
 
-    /** この曲のセッションで 429 / 503 を受けたか（受けたら再取得しない）。 */
-    @Volatile
-    private var sessionRateLimited = false
+        /** この曲で 429 / 503 を受けたか（受けたら再取得しない）。 */
+        @Volatile
+        var rateLimited = false
 
-    /** [request] が直前のリクエストで 429 / 503 を受けたか（セッション管理用）。 */
+        /** 直前のリクエストで 429 / 503 を受けたか。 */
+        @Volatile
+        var lastReplyRateLimited = false
+
+        /** 曲が切り替わって、このセッションの追加リクエストを止めたか。 */
+        @Volatile
+        var cancelled = false
+            private set
+
+        /**
+         * v3.2.1（追加レビュー）: このセッションの中止。
+         *
+         * [takeRequestSlot] と同じロックで行うので、「中止されたあとに
+         * リクエストの枠を取る」ことが起きない（どちらが先かはロックの獲得順で
+         * 決まり、先に枠を取った1本だけが送られる）。
+         */
+        fun cancel() {
+            synchronized(slotLock) { cancelled = true }
+        }
+
+        /**
+         * 追加のリクエストを1本送ってよいか（上限 [max] と中止を見る）。
+         *
+         * 枠を取ったあと [cancelled] になることはある（先に枠を取った1本は
+         * 中止と同時に走っている）が、中止が先なら枠は取れない。
+         */
+        fun takeRequestSlot(max: Int = LyricsSource.MAX_REQUESTS_PER_SESSION): Boolean =
+            synchronized(slotLock) {
+                if (cancelled) return false
+                val current = requests.get()
+                if (current >= max) return false
+                requests.set(current + 1)
+                true
+            }
+    }
+
+    /** 取得セッションの取得・切替を一貫させるロック（[currentKey] も同じ下で）。 */
+    private val sessionLock = Any()
+
+    /** いまの曲のセッション（曲が変わると新しいものに差し替わる）。 */
     @Volatile
-    private var lastReplyRateLimited = false
+    private var session: FetchSession? = null
+
+    /**
+     * 曲 [k] のセッションを取り出す。曲が変わっていれば、前のセッションを
+     * 中止扱いにしてから新しいセッションを作る（戻ってきた曲も新しいセッション）。
+     *
+     * v3.2.1（追加レビュー）: 複数のスレッドから同時に呼ばれても、
+     * セッションの差し替えと [currentKey] の更新が食い違わないようロックする。
+     */
+    private fun sessionFor(k: String): FetchSession {
+        synchronized(sessionLock) {
+            val current = session
+            if (current != null && current.key == k) {
+                currentKey = k
+                return current
+            }
+            current?.cancel()
+            val fresh = FetchSession(k)
+            session = fresh
+            currentKey = k
+            return fresh
+        }
+    }
 
     private fun cooldownPrefs(context: Context) =
         context.applicationContext.getSharedPreferences(COOLDOWN_PREFS, Context.MODE_PRIVATE)
@@ -697,15 +1009,22 @@ object LyricsRepository {
 
     /** v3.2: テスト用。曲のセッションの数え直し。 */
     internal fun resetSessionForTest() {
-        sessionKey = null
-        sessionAttempted = false
-        sessionRequests.set(0)
-        sessionRateLimited = false
-        lastReplyRateLimited = false
+        synchronized(sessionLock) {
+            session?.cancel()
+            session = null
+            currentKey = null
+        }
     }
 
-    /** v3.2: テスト用。この曲のセッションで送ったリクエスト数。 */
-    internal fun sessionRequestCountForTest(): Int = sessionRequests.get()
+    /** v3.2: テスト用。いまの曲のセッションで送ったリクエスト数。 */
+    internal fun sessionRequestCountForTest(): Int = session?.requests?.get() ?: 0
+
+    /** v3.2.1: テスト用。曲 [k] のセッションを取り出す（曲が変われば前を中止する）。 */
+    internal fun sessionForTest(k: String): FetchSession = sessionFor(k)
+
+    /** v3.2.1: テスト用。実際の HTTP の代わりに使う関数（null なら通常の request）。 */
+    @Volatile
+    internal var transportForTest: ((Context, String) -> String?)? = null
 
     fun key(title: String, artist: String): String {
         val raw = (title.trim().lowercase() + "\u0000" + artist.trim().lowercase()).toByteArray()
@@ -778,17 +1097,14 @@ object LyricsRepository {
         val album = NowPlaying.album
         if (title.isBlank()) return
         val k = key(title, artist)
-        // v3.2: 曲が変わったら新しいセッション。それまでの「試行済み」「送った回数」
-        // 「429 / 503 を受けたか」をリセットする（同じ曲に戻ってきたときも新しい
-        // セッションとして扱う）。
-        if (sessionKey != k) {
-            sessionKey = k
-            sessionAttempted = false
-            sessionRequests.set(0)
-            sessionRateLimited = false
-        }
-        // 新しい曲を「いまの曲」にする。曲が変わったら、前の曲のメモリは捨てる。
-        currentKey = k
+        // v3.2.1: 曲ごとのセッション。曲が変わったら前のセッションを中止扱いにし、
+        // 「試行済み」「送った回数」「429 / 503 を受けたか」はこの曲だけのものになる
+        // （同じ曲に戻ってきたときも新しいセッションとして扱う）。
+        val fetchSession = sessionFor(k)
+        // v3.2.1（追加レビュー）: [currentKey] は [sessionFor] がロックの中で
+        // セッションと一緒に更新する。ここで代入すると、別のスレッドが曲Bへ
+        // 切り替えた直後に曲Aの値で上書きしてしまう。
+        // 曲が変わったら、前の曲のメモリは捨てる。
         if (inMemoryKey != null && inMemoryKey != k) {
             inMemoryKey = null
             inMemoryLines = null
@@ -799,36 +1115,48 @@ object LyricsRepository {
         // 手動の「この曲の歌詞を取り直す」（force）だけは、まだ1回も試していないか
         // 1リクエストで終わっていて 429 / 503 も受けていないときに限り1回だけ許す
         // （合計は必ず1曲2リクエスト以内）。
-        if (!force && sessionAttempted) return
+        if (!force && fetchSession.attempted) return
         if (force) {
             if (hasEntry(context, title, artist)) return
-            if (sessionRateLimited) return
-            if (sessionAttempted && sessionRequests.get() >= LyricsSource.MAX_REQUESTS_PER_SESSION) return
+            if (fetchSession.rateLimited) return
+            if (fetchSession.attempted &&
+                fetchSession.requests.get() >= LyricsSource.MAX_REQUESTS_PER_SESSION
+            ) {
+                return
+            }
         }
         // クールダウン中は、別の曲でも新しい HTTP リクエストを送らない。
         if (isCoolingDown(context)) return
         if (!force && failedKey == k && SystemClock.elapsedRealtime() - failedAt < FAIL_RETRY_MS) return
         if (!inflight.add(k)) return
 
-        sessionAttempted = true
-        lastReplyRateLimited = false
+        fetchSession.attempted = true
+        fetchSession.lastReplyRateLimited = false
         val app = context.applicationContext
         // 曲の長さは「この曲」の値を先に控える（待っている間に曲が変わっても、
         // 検索候補はこの曲の長さに近いものを選ぶ）。
         val duration = NowPlaying.durationMs
         executor.execute {
             // 曲送りが重なったとき用: メモリに残すのは「まだいまの曲」のときだけ。
-            fun stale(): Boolean = currentKey != k
+            // v3.2.1: 曲が切り替わって中止されたセッションも、結果を反映しない。
+            fun stale(): Boolean = currentKey != k || fetchSession.cancelled
             // セッションごとの上限。fetchLyrics は /api/get → 必要時のみ
             // /api/search の順に呼ぶので、ここで数えれば必ず2回以内に収まる。
+            // 曲が切り替わったあとは、【この曲の】スロットを取れないので送らない
+            // （新しい曲のカウンターに影響しない）。
             val countedFetch: (String) -> String? = { url ->
-                if (sessionKey == k &&
-                    sessionRequests.get() >= LyricsSource.MAX_REQUESTS_PER_SESSION
-                ) {
+                if (!fetchSession.takeRequestSlot()) {
+                    null
+                } else if (fetchSession.cancelled) {
+                    // 枠を取った直後に曲が切り替わった（中止された）。送らない。
                     null
                 } else {
-                    sessionRequests.incrementAndGet()
-                    request(app, url)
+                    val body = transport(app, url)
+                    // 429 / 503 でクールダウンが始まったことを、この曲のセッションにも残す。
+                    if (body == null && isCoolingDown(app)) {
+                        fetchSession.lastReplyRateLimited = true
+                    }
+                    body
                 }
             }
             val text = try {
@@ -838,14 +1166,19 @@ object LyricsRepository {
                     album = album,
                     durationMs = duration,
                     // 429 / 503 を受けたら、検索フォールバックをせずに諦める。
-                    abort = { sessionRateLimited || lastReplyRateLimited || isCoolingDown(app) }
+                    abort = {
+                        fetchSession.rateLimited || fetchSession.lastReplyRateLimited ||
+                            fetchSession.cancelled || isCoolingDown(app)
+                    }
                 ) { url -> countedFetch(url) }
             } catch (e: Exception) {
                 null
             }
             // 429 / 503 を受けた曲は、クールダウンが明けてもこのセッションでは
             // 自動再試行しない。
-            if (lastReplyRateLimited || isCoolingDown(app)) sessionRateLimited = true
+            if (fetchSession.lastReplyRateLimited || isCoolingDown(app)) {
+                fetchSession.rateLimited = true
+            }
             try {
                 // v3.2-bate13: 日本語の曲は **かなを含む歌詞だけ** を使う。
                 // 英訳・ローマ字しか無い曲は「歌詞なし」として扱う。
@@ -859,10 +1192,10 @@ object LyricsRepository {
                         inMemoryLines = Lrc.parse(text!!)
                         failedKey = null
                         failedAt = 0L
-                    } else if (sessionRateLimited || isCoolingDown(app)) {
+                    } else if (fetchSession.rateLimited || isCoolingDown(app)) {
                         // 429 / 503 で「待ってから」と言われただけ。歌詞なしで
                         // 確定させず、メモリも上書きしない。ただし同じ曲の再生
-                        // セッション中は自動で取り直さない（[sessionAttempted]）。
+                        // セッション中は自動で取り直さない（[FetchSession.attempted]）。
                         inMemoryKey = k
                         inMemoryLines = null
                     } else {
@@ -981,6 +1314,7 @@ object LyricsRepository {
         failedAt = 0L
         currentKey = null
         legacyCleaned = false
+        transportForTest = null
         resetSessionForTest()
     }
 
@@ -1056,8 +1390,14 @@ object LyricsRepository {
     fun lineKey(context: Context): String? {
         val lines = lines(context) ?: return null
         if (lines.isEmpty()) return null
-        val index = Lrc.indexAt(lines, lyricPosition(context))
-        return NowPlaying.title + "\u0000" + NowPlaying.artist + "\u0000" + index
+        val position = lyricPosition(context)
+        val index = Lrc.indexAt(lines, position)
+        // v3.2.1: 間奏（・・・）に入った瞬間も「行が変わった」とみなす。
+        // ここが変わらないと、間奏の表示に切り替わってもウィジェットが塗り直されない。
+        val interlude = WidgetPrefs.interludeDetection(context) &&
+            Lrc.isInterlude(lines, index, position)
+        return NowPlaying.title + "\u0000" + NowPlaying.artist + "\u0000" + index +
+            (if (interlude) "\u0000i" else "")
     }
 
     /** いまの曲の表示用3行。歌詞が無ければ null。 */
@@ -1065,7 +1405,13 @@ object LyricsRepository {
         if (!WidgetPrefs.showLyrics(context)) return null
         val lines = lines(context) ?: return null
         if (lines.isEmpty()) return null
-        return Lrc.window(lines, lyricPosition(context), shown)
+        return Lrc.window(
+            lines,
+            lyricPosition(context),
+            shown,
+            // v3.2.1: 設定 > その他 > ラボ「間奏を自動検知する」。
+            WidgetPrefs.interludeDetection(context)
+        )
     }
 
     /**
@@ -1087,6 +1433,17 @@ object LyricsRepository {
     internal data class Reply(val code: Int, val body: String?, val retryAfter: String?)
 
     /**
+     * v3.2.1（追加レビュー）: 読み込み結果を「使える本文か」に直す。
+     *
+     * 上限で切れた（[SafeInput.ReadResult.Ok.truncated]）本文は、途中で
+     * 終わった JSON・不完全な歌詞なので **使わない**（null）。読み込みエラーも null。
+     */
+    internal fun lyricsBodyOrNull(read: SafeInput.ReadResult): String? = when (read) {
+        is SafeInput.ReadResult.Ok -> if (read.truncated) null else read.text
+        is SafeInput.ReadResult.Failed -> null
+    }
+
+    /**
      * v3.2-bate13: LRCLIB への1リクエスト。
      *
      * - `User-Agent` はアプリ名・バージョン・プロジェクトURL（公式の作法）
@@ -1096,7 +1453,7 @@ object LyricsRepository {
      *   **待ち時間をクールダウンとして記録して、この場では諦める**。
      *   スレッドを寝かせない（ウィジェットの更新を止めない）。v3.2 では同じ曲の
      *   再生セッション中の自動再試行を行わない（[LyricsRepository] の
-     *   `sessionAttempted` / `sessionRateLimited`）。クールダウン中は別の曲でも
+     *   `FetchSession.attempted` / `FetchSession.rateLimited`）。クールダウン中は別の曲でも
      *   送らない。上限（30秒）を超える指示も切り詰めない。
      * - 例外はすべて握って null（ウィジェットを絶対に落とさない）
      *
@@ -1119,8 +1476,9 @@ object LyricsRepository {
         } ?: return null
         if (reply.code in 200..299) return reply.body
         if (!LyricsSource.isRetryable(reply.code)) return null
-        // v3.2: 429 / 503 を受けたことをセッション側へ伝える（自動再試行を止める）。
-        lastReplyRateLimited = true
+        // 429 / 503 を受けたら、クールダウンを記録してこの取得は諦める。
+        // どの曲のセッションかはこの関数からは分からないので、呼び出し側
+        // （[LyricsRepository.maybeFetch] の abort）がクールダウンを見て止める。
         // 429 / 503: 指定された待ち時間（読めないときは保守的に1秒）で
         // クールダウンを開始し、この取得はいったん諦める。
         val wait = LyricsSource.retryAfterMs(reply.retryAfter, nowMs)
@@ -1128,6 +1486,13 @@ object LyricsRepository {
         beginCooldown(context, wait, nowMs)
         return null
     }
+
+    /**
+     * 実際の送信。テストでは [transportForTest] に差し替えられる。
+     * スロットリング・クールダウン・429/503 の扱いは [request] のまま。
+     */
+    private fun transport(context: Context, url: String): String? =
+        transportForTest?.invoke(context, url) ?: request(context, url)
 
     /** 1回だけ投げる（リトライ・スロットリングは [request] が受け持つ）。 */
     private fun send(url: String): Reply? {
@@ -1150,8 +1515,17 @@ object LyricsRepository {
             val code = connection.responseCode
             val body = if (code in 200..299) {
                 // v3.2: 応答が異常に大きくてもメモリを使い切らない（上限つき）。
-                connection.inputStream.bufferedReader().use {
-                    SafeInput.readLimited(it, SafeInput.MAX_LYRICS_CHARS)
+                // v3.2.1: 読み込みに失敗した応答は「歌詞無し」にせず、失敗として
+                // 扱う（不完全な本文を正常取得と誤認しない）。
+                when (
+                    val read = connection.inputStream.bufferedReader().use {
+                        SafeInput.read(it, SafeInput.MAX_LYRICS_CHARS)
+                    }
+                ) {
+                    // v3.2.1（追加レビュー）: 上限で切れた応答は「不完全な歌詞」で
+                    // あり、正常に取れた本文ではない。取得失敗（null）にする。
+                    is SafeInput.ReadResult.Ok -> lyricsBodyOrNull(read)
+                    is SafeInput.ReadResult.Failed -> return null
                 }
             } else {
                 null

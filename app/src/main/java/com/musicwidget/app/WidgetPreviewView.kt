@@ -453,6 +453,10 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             append('|').append(metrics.paddingDp).append(metrics.titleSp)
             // v3.2: 文字色・ぼかし具合・歌詞もプレビューの再描画条件に含める。
             append('|').append(WidgetPrefs.textInk(context))
+            // v3.2.1: 下部グラデーションの色・強さ・カスタム色も再描画の条件に。
+            append('|').append(WidgetPrefs.stockGradient(context))
+            append('|').append(WidgetPrefs.stockGradientStrength(context))
+            append('|').append(WidgetPrefs.stockGradientColor(context))
             append('|').append(blurPercent)
             append('|').append(lyric?.prev).append(lyric?.current).append(lyric?.next)
         }
@@ -612,13 +616,13 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             else -> 0xFFFFFFFF.toInt()
         }
         // v3.2-bate11: One UI 2×2 は、幕の色と文字色を本番と同じ基準で決める。
-        val darkScrim = when (WidgetPrefs.textInk(context)) {
-            WidgetPrefs.INK_BLACK -> false
-            WidgetPrefs.INK_WHITE -> true
-            else -> glass?.darkSurface ?: true
-        }
-        if (i.stock) {
-            ink = i.inkOverride ?: if (darkScrim) 0xFFFFFFFF.toInt() else WidgetUpdater.STOCK_INK_DARK
+        // v3.2.1: 下部グラデーションの色（白 / 黒 / ジャケット / カスタム）は
+        // 本番（[WidgetUpdater.stockVeil]）と同じ1か所から取る。
+        val veil = if (i.stock) WidgetUpdater.stockVeil(context, i.art) else null
+        if (i.stock && veil != null) {
+            // 幕の文字色は [WidgetUpdater.stockVeil] が設定（白 / 黒 / 自動）を
+            // 済ませた値。本番と同じ色になるよう、上書きはしない。
+            ink = veil.ink
         }
 
         var background: Bitmap? = null
@@ -632,7 +636,7 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
             i.stock -> {
                 backgroundRes = WidgetPrefs.bgDrawable(i.spec.capsule)
                 backgroundFilter = glass?.base ?: context.getColor(R.color.widget_bg_base)
-                if (i.art != null) {
+                if (i.art != null && veil != null) {
                     hero = WidgetBackground.stockHero(
                         widthDp = i.spec.widthDp,
                         heightDp = i.spec.heightDp,
@@ -640,8 +644,10 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
                         shape = WidgetPrefs.oneUiShape(context),
                         art = i.art,
                         saturation = i.saturation,
-                        tint = if (darkScrim) 0x000000 else 0xFFFFFF,
-                        tintAlpha = if (darkScrim) 0xE6 else 0xD9,
+                        tint = veil.tint,
+                        tintAlpha = veil.alpha,
+                        // v3.2.1: 本番と同じ判定（[veil]）で、ぼかしを敷くかを決める。
+                        veilArt = veil.veilArt,
                         rim = WidgetUpdater.oneUiRimEnabled(context)
                     )
                 }
@@ -974,7 +980,7 @@ class WidgetPreviewView(context: Context) : FrameLayout(context) {
         val shown = i.twoRows && window != null && !window.isEmpty
         block.visibility = if (shown) View.VISIBLE else View.GONE
         if (!shown || window == null) return
-        val other = (ink and 0x00FFFFFF) or (0x8F shl 24)
+        val other = WidgetUpdater.secondaryLyricInk(ink)
         // v3.2-bate9: 本番（WidgetUpdater.bindLyrics）と同じ文字サイズ。
         // v3.2-bate15: 2×2（stock / M3 の hideNext）は現在行を 12.5sp にする。
         // 計算は WidgetUpdater.lyricSizesFor 1か所に集約し、プレビューと本番を一致させる。

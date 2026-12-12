@@ -26,26 +26,75 @@ internal object SafeInput {
     /** 診断情報として画面に出す最大文字数。 */
     const val MAX_CRASH_CHARS = 64 * 1024
 
-    /** 読みすぎずに本文を読む（上限を超えた分は捨てる）。 */
-    fun readLimited(reader: Reader, maxChars: Int): String {
+    /**
+     * v3.2.1（最終レビュー）: 読み込みの結果。
+     *
+     * 「上限で切れた」と「読み込みに失敗した」を区別する。以前はどちらも
+     * 例外を握って短い文字列を返していたため、壊れた JSON や途中で切れた歌詞を
+     * 「正常に取れた（中身が無いだけ）」と誤認することがあった。
+     */
+    sealed class ReadResult {
+        /** 読めた本文。[truncated] は上限に達して残りを捨てたか。 */
+        data class Ok(val text: String, val truncated: Boolean) : ReadResult()
+
+        /** 読み込みに失敗した（通信の切断・文字コードの異常など）。 */
+        data class Failed(val error: Throwable) : ReadResult()
+    }
+
+    /**
+     * 上限 [maxChars] まで読む。結果は [ReadResult] で返す。
+     *
+     * - 読み込み中の例外（`IOException` など）は [ReadResult.Failed]。
+     * - `OutOfMemoryError` などの **[Error] は握りつぶさない**（アプリの状態が
+     *   壊れている可能性があるので、そのまま上へ返す）。
+     * - 上限に達したらそこで読み込みをやめる（残りは読まない）。
+     */
+    fun read(reader: Reader, maxChars: Int): ReadResult {
+        if (maxChars <= 0) return ReadResult.Ok("", true)
         val buffer = CharArray(8 * 1024)
         val out = StringBuilder(minOf(maxChars, 8 * 1024))
         var total = 0
         while (true) {
+            val room = maxChars - total
+            if (room <= 0) {
+                // 上限に達した。まだ続きがあるかを1文字だけ確かめる
+                // （ちょうど上限で終わっていたら truncated は false）。
+                val extra = try {
+                    reader.read()
+                } catch (e: Exception) {
+                    return ReadResult.Failed(e)
+                }
+                return ReadResult.Ok(out.toString(), extra >= 0)
+            }
             val read = try {
                 reader.read(buffer)
-            } catch (t: Throwable) {
-                break
+            } catch (e: Exception) {
+                return ReadResult.Failed(e)
             }
+            // VirtualMachineError / LinkageError などの [Error] はここに入らず、
+            // 握りつぶさずに上へ返る。
             if (read <= 0) break
-            val room = maxChars - total
-            if (room <= 0) break
             val take = minOf(read, room)
             out.append(buffer, 0, take)
             total += take
+            // v3.2.1（追加レビュー）: 1回の read が上限より多く返した場合、
+            // 残りは捨てている。その時点で「上限で切れた」と分かる（次の
+            // `read()` で確かめると、捨てた分を読み飛ばして EOF に見える）。
+            if (take < read) return ReadResult.Ok(out.toString(), true)
         }
-        return out.toString()
+        return ReadResult.Ok(out.toString(), false)
     }
+
+    /**
+     * 上限 [maxChars] まで読んだ本文（後方互換）。
+     *
+     * 失敗を「空の本文」と区別したい呼び出し側は [read] を使う。
+     */
+    fun readLimited(reader: Reader, maxChars: Int): String =
+        when (val result = read(reader, maxChars)) {
+            is ReadResult.Ok -> result.text
+            is ReadResult.Failed -> ""
+        }
 
     /**
      * 外部ブラウザで開いてよいURLか。

@@ -576,8 +576,11 @@ class WidgetV32B9Test {
         assertTrue("＋アイコンが無い", share.contains("R.drawable.ic_add"))
         assertTrue("共有ボタンが共有を呼んでいない", share.contains("state.shareMusicNow()"))
         assertTrue("＋ボタンが追加を呼んでいない", share.contains("state.pinCurrentWidget()"))
-        // v3.2-bate11: 「＋」と同じ 60dpの正円 FAB・アイコンのみ（文字を出さない）。
-        assertTrue(share.contains("size(60.dp)"))
+        // v3.2.1: 実装の定数（DOCK_ACTION_SIZE = 52dp）を正とする。
+        // 共有も「＋」と同じ正円・アイコンのみ（文字を出さない）。
+        assertEquals(52f, DOCK_ACTION_SIZE.value)
+        assertTrue("共有ボタンが DOCK_ACTION_SIZE を使っていない", share.contains("size(DOCK_ACTION_SIZE)"))
+        assertTrue("共有ボタンがアイコンだけになっていない", share.contains("Icon("))
         assertFalse(
             "共有ボタンに「共有」の文字が残っている",
             share.contains("stringRes(R.string.share_card_action)")

@@ -8,8 +8,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * v3.1.3: ウィジェットの「更新あり」ドットのための保存と定期チェック。
  *
  * 更新確認先は [UpdateChecker.REPO]（v3.2-bate14 からは公開用の
- * `Uraaaaan/music-widget`）。リリースがまだ無い・読めないときは GitHub API が
- * 404 を返すので、[UpdateChecker] が静かに「更新なし」として扱う（クラッシュしない）。アプリ起動時に1回だけだった [UpdateChecker] の確認を、
+ * `Uraaaaan/music-widget`）。リリースがまだ無い・非公開・読めないときの
+ * HTTP 404 を含む **200 以外の応答は、確認失敗（[UpdateCheckResult.FAILED]）**
+ * になる（「新しい版が無い＝最新版」とは区別する）。失敗したときは保存済みの
+ * 更新情報を**そのまま残し**、再試行の間隔（[RETRY_INTERVAL_MS]）を維持する。
+ * アプリ起動時に1回だけだった [UpdateChecker] の確認を、
  * **曲の切り替わり・再生状態の変化・ウィジェットの更新のついで** にも
  * 裏のスレッドで回す（前回から6〜12時間以上経っているときだけ）。
  *

@@ -392,17 +392,95 @@ object WidgetBackground {
      *
      * 本人確定の案画像（downloads/ideas/mw_oneui_2x2_stock.png）に合わせて、
      *  - ジャケ写をセルいっぱいに CENTER_CROP（角丸・シェイプでクリップ）
-     *  - 下 3分の1 はジャケ写をぼかしたものを、上へ向かって透明に溶かして重ねる
+     *  - 下側はジャケ写をぼかしたものを、上へ向かって透明に溶かして重ねる
      *  - その上に色ティントのグラデーション（黒 or 白）を重ねて、白文字・
      *    白丸ボタンがどんなジャケ写でも読めるようにする
      *  - ガラスのフチ線を選んでいるときは、同じ角丸で内側にツヤのフチを描く
      *
+     * v3.2.1: 幕（ティント）は **下半分（[TintInk.VEIL_FADE_START] = 5割）から**
+     * 濃くなる。上半分はジャケ写をくっきり見せ、下へ行くほど [TintInk.veilAlphaAt]
+     * のカーブで自然に沈める（ベタ塗りにしない）。
+     *
      * 角の外側は透明なので、ウィジェットの形（widget_bg_image）がそのまま見える。
      *
      * @param tint 下の幕の色（0xRRGGBB。不透明度は [tintAlpha] で別に指定）
-     * @param tintAlpha 一番下での幕の不透明度（0..255）
+     * @param tintAlpha 一番下での幕の不透明度（0..255）。0 なら幕もぼかしもなく、
+     *                  ジャケ写をそのまま描く（強さ 0%）。
      * @param fadeStart 幕が溶け始める位置（高さの割合、0..1）
+     * @param veilArt 下側に、ぼかしたジャケ写を重ねるか（「ジャケット」モードと、
+     *                暗い幕のときに重ねる）。
+     * @param sourcePx ぼかしの元画像の一辺（px）
+     * @param radius ぼかしの半径（px）
      */
+    /**
+     * v3.2.1（追加レビュー）: 文字色のコントラスト評価用の「幕を乗せる前の下地」。
+     *
+     * [stockHero] の手順 1・2（ジャケ写の `CENTER_CROP` と、下側へ溶かした
+     * ぼかしレイヤー）だけを、評価用の小さいサイズで **同じ関数** を使って描く。
+     * ここで作った画素に [TintInk.veilAlphaAt] の幕を重ねれば、実際に描かれる
+     * ウィジェットの文字帯とほぼ同じ見た目になり、「ぼかす前の画素で測る」
+     * ような厳しすぎる／実際と食い違う評価をしない。
+     *
+     * 結果は1枚だけ覚えておく（プレビューのスライダーを動かしても作り直さない）。
+     */
+    @Synchronized
+    internal fun stockBackdrop(
+        art: Bitmap,
+        veilArt: Boolean = true,
+        widthPx: Int = BACKDROP_EVAL_WIDTH_PX,
+        heightPx: Int = BACKDROP_EVAL_HEIGHT_PX,
+        fadeStart: Float = TintInk.VEIL_FADE_START,
+        saturation: Float = DEFAULT_SATURATION
+    ): Bitmap {
+        val sat = saturation.coerceIn(0f, SATURATION_MAX)
+        val width = widthPx.coerceIn(8, 512)
+        val height = heightPx.coerceIn(8, 512)
+        val key = "${fingerprint(art)}|$width|$height|$fadeStart|$sat|$veilArt"
+        for (index in backdropKeys.indices) {
+            if (backdropKeys[index] == key) backdropValues[index]?.let { return it }
+        }
+
+        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val w = width.toFloat()
+        val h = height.toFloat()
+
+        // 1. ジャケ写（くっきり・CENTER_CROP）。
+        drawCover(canvas, art, w, h, smooth = true)
+
+        // 2. 下側だけ、ぼかしたジャケ写をグラデーションで溶かして重ねる。
+        //    stockHero と同じく blurBase（40×40 の芯）を使い、同じ位置で溶かす。
+        if (veilArt) {
+            val y0 = h * fadeStart.coerceIn(0f, 0.9f)
+            val blurred = blurBase(art, sat, BLUR_SOURCE_PX, BLUR_RADIUS)
+            val layer = canvas.saveLayer(0f, 0f, w, h, null)
+            drawCover(canvas, blurred, w, h, smooth = true, clipTop = y0)
+            val mask = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, y0, 0f, h,
+                    0x00FFFFFF, 0xFFFFFFFF.toInt(),
+                    Shader.TileMode.CLAMP
+                )
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            }
+            canvas.drawRect(0f, y0, w, h, mask)
+            canvas.restoreToCount(layer)
+        }
+
+        // 2枚だけ覚えておく（ぼかしあり / なし）。
+        val slot = if (backdropKeys[0] == null || backdropKeys[0] == key) 0 else 1
+        backdropValues[slot] = output
+        backdropKeys[slot] = key
+        return output
+    }
+
+    /** 評価用の下地の大きさ（文字帯を細かく見られる程度。作り直しは軽い）。 */
+    internal const val BACKDROP_EVAL_WIDTH_PX = 96
+    internal const val BACKDROP_EVAL_HEIGHT_PX = 93
+
+    private val backdropKeys = arrayOfNulls<String>(2)
+    private val backdropValues = arrayOfNulls<Bitmap>(2)
+
     fun stockHero(
         widthDp: Float,
         heightDp: Float,
@@ -412,7 +490,8 @@ object WidgetBackground {
         saturation: Float = DEFAULT_SATURATION,
         tint: Int = 0x000000,
         tintAlpha: Int = 0xE6,
-        fadeStart: Float = 0.20f,
+        fadeStart: Float = TintInk.VEIL_FADE_START,
+        veilArt: Boolean = true,
         rim: Boolean = false,
         sourcePx: Int = BLUR_SOURCE_PX,
         radius: Int = BLUR_RADIUS
@@ -420,7 +499,7 @@ object WidgetBackground {
         val sat = saturation.coerceIn(0f, SATURATION_MAX)
         val normalizedShape = OneUiShape.normalize(shape)
         val key = "h|${fingerprint(art)}|$widthDp|$heightDp|$radiusDp|$normalizedShape|$sat|" +
-            "$tint|$tintAlpha|$fadeStart|$rim|$sourcePx|$radius"
+            "$tint|$tintAlpha|$fadeStart|$veilArt|$rim|$sourcePx|$radius"
         cacheGet(key)?.let { return it }
 
         // セルの実寸近くで描く（2×2 は 170×165dp。3倍密度でも 510×495px）。
@@ -440,37 +519,60 @@ object WidgetBackground {
         drawCover(canvas, art, w, h, smooth = false)
 
         // 2. 下側だけ、ぼかしたジャケ写をグラデーションで溶かして重ねる。
-        val y0 = h * fadeStart.coerceIn(0f, 0.9f)
-        val blurred = blurBase(art, sat, sourcePx, radius)
-        val layer = canvas.saveLayer(0f, 0f, w, h, null)
-        drawCover(canvas, blurred, w, h, smooth = true, clipTop = y0)
-        val mask = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, y0, 0f, h,
-                0x00FFFFFF, 0xFFFFFFFF.toInt(),
-                Shader.TileMode.CLAMP
-            )
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        //    v3.2.1: ぼかすかどうかは呼び出し側（[WidgetUpdater.stockVeil]）が決める。
+        //    「ジャケット」モードと暗い幕では重ね、幕が無い（強さ 0%）ときは重ねない。
+        val peakAlpha = tintAlpha.coerceIn(0, 255)
+        val y0 = h * fadeStart.coerceIn(0f, 0.95f)
+        if (veilArt && peakAlpha > 0) {
+            val blurred = blurBase(art, sat, sourcePx, radius)
+            val layer = canvas.saveLayer(0f, 0f, w, h, null)
+            drawCover(canvas, blurred, w, h, smooth = true, clipTop = y0)
+            val mask = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, y0, 0f, h,
+                    0x00FFFFFF, 0xFFFFFFFF.toInt(),
+                    Shader.TileMode.CLAMP
+                )
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            }
+            canvas.drawRect(0f, y0, w, h, mask)
+            canvas.restoreToCount(layer)
         }
-        canvas.drawRect(0f, y0, w, h, mask)
-        canvas.restoreToCount(layer)
 
-        // 3. 色ティント（上は透明、下ほど濃い）。中間にも1段置いて、
-        //    文字が乗るあたりからゆっくり暗くする（上端で急に始まって見えない）。
+        // 3. 色ティント（下へ行くほど濃い）。
+        //
+        // v3.2.1: 幕は **下半分（5割）から** 始まり、[TintInk.veilAlphaAt] の
+        // カーブ（t^1.7）で下へなめらかに濃くなる。文字色の評価と同じ式を
+        // 止め値として並べるので、測ったコントラストと描かれた絵が一致する。
+        // 強さ 0%（[tintAlpha] = 0）なら幕を1枚も描かない（ジャケ写そのまま）。
         val base = tint and 0x00FFFFFF
-        val peak = base or (tintAlpha.coerceIn(0, 255) shl 24)
-        // v3.2-bate12: 中間の幕を濃く（0.62 → 0.70）して、文字が乗るあたりから
-        // しっかり暗くする。本人の「グラデもう少し強くても良い」に対応。
-        val mid = base or ((tintAlpha.coerceIn(0, 255) * 0.70f).toInt() shl 24)
-        val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, y0, 0f, h,
-                intArrayOf(base, mid, peak),
-                floatArrayOf(0f, 0.58f, 1f),
-                Shader.TileMode.CLAMP
-            )
+        if (peakAlpha > 0) {
+            // 止め値の位置（y0〜h を 0..1 にした値）。カーブを折れ線で近似する。
+            // 位置は [TintInk.VEIL_STOPS]（評価と描画で同じ）。
+            val steps = TintInk.VEIL_STOPS
+            val xs = ArrayList<Float>(steps.size)
+            val cs = ArrayList<Int>(steps.size)
+            for (step in steps) {
+                // セル全体での高さに直して、描画と同じ式で濃さを出す。
+                val fraction = fadeStart + step * (1f - fadeStart)
+                val alpha = TintInk.veilAlphaAt(fraction, peakAlpha, fadeStart)
+                if (xs.isNotEmpty() && step <= xs.last() + 0.0001f) {
+                    cs[xs.lastIndex] = base or (alpha shl 24)
+                } else {
+                    xs += step
+                    cs += base or (alpha shl 24)
+                }
+            }
+            val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, y0, 0f, h,
+                    cs.toIntArray(),
+                    xs.toFloatArray(),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, y0, w, h, tintPaint)
         }
-        canvas.drawRect(0f, y0, w, h, tintPaint)
 
         // 4. ガラスのフチ線（設定で ON のときだけ）。
         if (rim) {

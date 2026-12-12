@@ -119,7 +119,11 @@ class WidgetV32B4Test {
             abs(frame.width - (170f * density * scale).toInt()) <= 2
         )
         // v3.2-bate11: 2×2 は全面ジャケ写。上半分はジャケ写のまま明るく、
-        // 下はグラデーションで沈む（赤だけの行がセルの約6割）。
+        // 下はグラデーションで沈む。
+        // v3.2.1: 明るい幕（白・明るいカスタム色）のときは、文字が乗る下側を
+        // さらに平らな白にするため、沈み始める位置が少し早くなる。
+        // ここで見たいのは「フェードのコマにジャケ写が写っているか」なので、
+        // 上側がジャケ写のままで、全体の1/4以上の行にジャケ写の色があればよい。
         val redRows = (0 until frame.height).count { y ->
             (0 until frame.width).any { x ->
                 val c = frame.getPixel(x, y)
@@ -129,8 +133,15 @@ class WidgetV32B4Test {
         val cellPx = 185f * density * scale
         assertTrue(
             "ジャケ写がセルを覆っていない（$redRows px / セル 約$cellPx px）",
-            redRows > (cellPx * 0.45f).toInt()
+            redRows > (cellPx * 0.25f).toInt()
         )
+        // 上の方（2割）はジャケ写の赤のまま（幕は下からかかる）。
+        val topRow = (frame.height * 0.18f).toInt()
+        val topRed = (0 until frame.width).any { x ->
+            val c = frame.getPixel(x, topRow)
+            Color.red(c) > 200 && Color.green(c) < 90 && Color.blue(c) < 90
+        }
+        assertTrue("上側がジャケ写の色でない", topRed)
     }
 
     @Test
@@ -210,7 +221,9 @@ class WidgetV32B4Test {
     // --------------------------------------------------------------- アイコン --//
 
     @Test
-    fun theLauncherIconHasABetaBadgeAtTheBottomRight() {
+    fun theAdaptiveIconHasNoBadgeOrBorder() {
+        // v3.2.1: 公開版の適応型アイコンは、右下のバッジを付けない。
+        // 108dp の図を2倍（216px）で描いて、旧バッジの位置を確かめる。
         val size = 216
         val drawable = context.getDrawable(R.drawable.ic_launcher_foreground)
         assertNotNull(drawable)
@@ -219,44 +232,145 @@ class WidgetV32B4Test {
         drawable!!.setBounds(0, 0, size, size)
         drawable.draw(canvas)
 
-        // 108dp の図を2倍で描いている。バッジは中心 (80.5, 80.5)・半径 11.2。
-        val cx = (80.5f / 108f * size).toInt()
-        val cy = (80.5f / 108f * size).toInt()
-        val radius = (11.2f / 108f * size).toInt()
-        var dark = 0
-        var white = 0
-        for (x in cx - radius..cx + radius) {
-            for (y in cy - radius..cy + radius) {
+        // 旧バッジの位置は 108dp の図の中心 (80.5, 80.5)・半径 11.2。
+        val cx = 80.5f / 108f * size
+        val cy = cx
+        val radius = 11.2f / 108f * size
+        var opaque = 0
+        for (y in (cy - radius).toInt()..(cy + radius).toInt()) {
+            for (x in (cx - radius).toInt()..(cx + radius).toInt()) {
                 if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > radius * radius) continue
-                val c = bitmap.getPixel(x, y)
-                if (Color.red(c) < 90 && Color.green(c) < 90 && Color.blue(c) < 90) dark++
-                if (Color.red(c) > 200 && Color.green(c) > 200 && Color.blue(c) > 200) white++
+                if (x < 0 || y < 0 || x >= size || y >= size) continue
+                if (Color.alpha(bitmap.getPixel(x, y)) > 8) opaque++
             }
         }
-        // 地は濃い丸（#1E2126）、中に白い β の線。
-        assertTrue("右下に β バッジの濃い丸がない（dark=$dark / white=$white）", dark > radius * radius)
-        assertTrue("バッジの中に β の白い線がない（white=$white）", white >= 8)
+        assertEquals("適応型アイコンの右下にバッジが残っている（opaque=$opaque）", 0, opaque)
+
+        // 縁取りが無い: デザイン（カード）の外側の四隅は透明のまま。
+        assertEquals("左上に余計な図形がある", 0, Color.alpha(bitmap.getPixel(2, 2)))
+        assertEquals("右上に余計な図形がある", 0, Color.alpha(bitmap.getPixel(size - 3, 2)))
+        assertEquals("左下に余計な図形がある", 0, Color.alpha(bitmap.getPixel(2, size - 3)))
+        assertEquals("右下に余計な図形がある", 0, Color.alpha(bitmap.getPixel(size - 3, size - 3)))
     }
 
     @Test
-    fun theLegacyPngIconsHaveTheBadgeToo() {
+    fun everyLauncherPngMatchesTheAdaptiveDesignWithoutABadgeOrBorder() {
         // API 26 以上は adaptive icon を使うが、一部のランチャー・プレビュー用に
-        // mipmap の PNG も同じ絵にしてある（バッジの位置は 108dp の図と同じ比）。
-        val file = java.io.File("src/main/res/mipmap-xxxhdpi/ic_launcher.png")
-        if (!file.exists()) return
-        val bitmap = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
-        assertNotNull(bitmap)
-        val cx = (80.5f / 108f * bitmap!!.width).toInt()
-        val cy = (80.5f / 108f * bitmap.height).toInt()
-        var dark = 0
-        val r = (8f / 108f * bitmap.width).toInt()
-        for (x in cx - r..cx + r) {
-            for (y in cy - r..cy + r) {
-                val c = bitmap.getPixel(x, y)
-                if (Color.red(c) < 90 && Color.green(c) < 90 && Color.blue(c) < 90) dark++
+        // mipmap の PNG もある。すべての密度の通常・丸型が、適応型アイコンと
+        // 同じ絵（右下のバッジ無し・縁取り無し・色はグラファイトのモノトーン）で
+        // あることを確かめる。
+        val expected = mapOf(
+            "mdpi" to 48, "hdpi" to 72, "xhdpi" to 96,
+            "xxhdpi" to 144, "xxxhdpi" to 192
+        )
+        for ((density, size) in expected) {
+            val reference = adaptiveIconReference(size)
+            for (name in listOf("ic_launcher.png", "ic_launcher_round.png")) {
+                val file = java.io.File("src/main/res/mipmap-$density/$name")
+                assertTrue("$density/$name が無い", file.isFile)
+                val bitmap = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                assertNotNull("$density/$name が読めない", bitmap)
+                assertEquals("$density/$name の解像度", size, bitmap!!.width)
+                assertEquals("$density/$name の解像度", size, bitmap.height)
+
+                // 1) 右下にバッジが残っていない: 旧バッジの円の中は、透明か
+                //    明るい背景（白いフチのアンチエイリアスを含む）だけ。
+                val cx = (80.5f - 18f) / 72f * size
+                val cy = cx
+                val radius = 11.2f / 72f * size
+                var darkest = 255
+                for (y in (cy - radius).toInt()..(cy + radius).toInt()) {
+                    for (x in (cx - radius).toInt()..(cx + radius).toInt()) {
+                        if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > radius * radius) continue
+                        if (x < 0 || y < 0 || x >= size || y >= size) continue
+                        val pixel = bitmap.getPixel(x, y)
+                        if (Color.alpha(pixel) < 200) continue
+                        darkest = minOf(darkest, Color.red(pixel), Color.green(pixel), Color.blue(pixel))
+                    }
+                }
+                assertTrue("$density/$name の右下にバッジが残っている（darkest=$darkest）", darkest >= 200)
+
+                // 2) 縁取りが無い: 外周 3px の不透明な画素は、背景（#EFF2F5）の明るさ。
+                var border = 255
+                for (inset in 1..3) {
+                    for (x in inset until size - inset) {
+                        for (y in intArrayOf(inset, size - 1 - inset)) {
+                            val pixel = bitmap.getPixel(x, y)
+                            if (Color.alpha(pixel) < 250) continue
+                            border = minOf(border, Color.red(pixel), Color.green(pixel), Color.blue(pixel))
+                        }
+                    }
+                    for (y in inset until size - inset) {
+                        for (x in intArrayOf(inset, size - 1 - inset)) {
+                            val pixel = bitmap.getPixel(x, y)
+                            if (Color.alpha(pixel) < 250) continue
+                            border = minOf(border, Color.red(pixel), Color.green(pixel), Color.blue(pixel))
+                        }
+                    }
+                }
+                assertTrue("$density/$name に暗い縁取りがある（$border）", border >= 215)
+
+                // 3) 余計な色の図形が無い: デザインはグラファイト＋白のモノトーン。
+                var maxSpread = 0
+                for (y in 0 until size) {
+                    for (x in 0 until size) {
+                        val pixel = bitmap.getPixel(x, y)
+                        if (Color.alpha(pixel) < 250) continue
+                        val spread = maxOf(
+                            Color.red(pixel), Color.green(pixel), Color.blue(pixel)
+                        ) - minOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel))
+                        if (spread > maxSpread) maxSpread = spread
+                    }
+                }
+                assertTrue("$density/$name に色の付いた図形がある（spread=$maxSpread）", maxSpread <= 24)
+
+                // 4) デザイン全体が適応型アイコンと一致する（102/72 の切り抜きで描く）。
+                var total = 0L
+                var count = 0
+                for (y in 0 until size) {
+                    for (x in 0 until size) {
+                        val pixel = bitmap.getPixel(x, y)
+                        if (Color.alpha(pixel) < 240) continue
+                        val want = reference.getPixel(x, y)
+                        total += abs(Color.red(pixel) - Color.red(want)).toLong()
+                        total += abs(Color.green(pixel) - Color.green(want)).toLong()
+                        total += abs(Color.blue(pixel) - Color.blue(want)).toLong()
+                        count += 3
+                    }
+                }
+                assertTrue("$density/$name が空", count > 0)
+                val mean = total.toDouble() / count
+                assertTrue(
+                    "$density/$name が適応型アイコンと違う（平均差=$mean）",
+                    mean <= 16.0
+                )
+
+                // 四隅の外側は透明のまま（丸型はさらに広く透明）。
+                assertEquals("$density/$name の左上が透明でない", 0, Color.alpha(bitmap.getPixel(0, 0)))
             }
         }
-        assertTrue("PNG のアイコンにバッジがない（dark=$dark）", dark > 20)
+    }
+
+    /**
+     * 適応型アイコン（108dp）を、旧形式の PNG と同じ「72dp の中央を切り抜いた」
+     * 見た目で描く。PNG との比較用。
+     */
+    private fun adaptiveIconReference(size: Int): Bitmap {
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        // 背景（values/ic_launcher_background.xml の #EFF2F5）。
+        canvas.drawColor(0xFFEFF2F5.toInt())
+        val drawable = context.getDrawable(R.drawable.ic_launcher_foreground)
+        assertNotNull("ic_launcher_foreground が読めない", drawable)
+        val scale = size / 72f
+        canvas.save()
+        canvas.scale(scale, scale)
+        // 108dp のうち、まんなかの 72dp（18〜90）が旧形式のアイコンに出る。
+        canvas.translate(-18f, -18f)
+        drawable!!.setBounds(0, 0, 108, 108)
+        drawable.draw(canvas)
+        canvas.restore()
+        return bitmap
     }
 
     // ------------------------------------------------------------ helpers --//

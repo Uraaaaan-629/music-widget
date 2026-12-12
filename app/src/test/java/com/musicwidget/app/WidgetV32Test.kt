@@ -243,8 +243,10 @@ class WidgetV32Test {
             src.contains("main.postDelayed({\n                    if (currentKey == k) maybeFetch(app, force = true)")
         )
         assertEquals(2, LyricsSource.MAX_REQUESTS_PER_SESSION)
-        // セッションの状態で「試行済み」「送った回数」「429/503」を管理する。
-        for (token in listOf("sessionAttempted", "sessionRequests", "sessionRateLimited")) {
+        // v3.2.1: セッション（曲ごと）の状態で「試行済み」「送った回数」
+        // 「429/503」を管理する（v3.2 の sessionAttempted 等の変数から移した）。
+        assertTrue("FetchSession が無い", src.contains("class FetchSession"))
+        for (token in listOf("fetchSession.attempted", "fetchSession.requests", "fetchSession.rateLimited")) {
             assertTrue("$token が無い", src.contains(token))
         }
     }
@@ -340,7 +342,7 @@ class WidgetV32Test {
     fun theReadmeFollowsTheNewPolicy() {
         val readme = File("../README.md").readText()
         // v3.2 の版番号と強制アップデートの方針。
-        assertTrue(readme.contains("versionCode = 52"))
+        assertTrue(readme.contains("versionCode = 53"))
         assertTrue(readme.contains("[必須]") && readme.contains("[min: 3.2]"))
         // 30日の自動削除は「次回の起動時」と正確に書く。
         assertTrue(
@@ -364,8 +366,8 @@ class WidgetV32Test {
     fun theUpdateDialogHasTheNewBoldTitleAndChangeList() {
         // タイトルは **v3.2へ更新しました**（太字はスパンにする）。
         val title = context.getString(R.string.update_dialog_title)
-        assertEquals("**v3.2へ更新しました**", title)
-        assertEquals("v3.2へ更新しました", BoldText.annotated(title).text)
+        assertEquals("**v3.2.1へ更新しました**", title)
+        assertEquals("v3.2.1へ更新しました", BoldText.annotated(title).text)
         assertTrue(BoldText.annotated(title).spanStyles.isNotEmpty())
         // 本文（v3.1.4 からの説明）は出さない。
         assertEquals("", context.getString(R.string.update_dialog_body))
@@ -603,10 +605,10 @@ class WidgetV32Test {
 
     @Test
     fun theVersionIsTheFinalThreePointTwo() {
-        assertEquals(52, BuildConfig.VERSION_CODE)
-        assertEquals("3.2", BuildConfig.VERSION_NAME)
+        assertEquals(53, BuildConfig.VERSION_CODE)
+        assertEquals("3.2.1", BuildConfig.VERSION_NAME)
         assertEquals(
-            "MusicWidget/3.2 (https://github.com/Uraaaaan/music-widget)",
+            "MusicWidget/3.2.1 (https://github.com/Uraaaaan/music-widget)",
             LyricsSource.userAgent()
         )
     }
