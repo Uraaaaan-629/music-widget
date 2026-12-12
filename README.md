@@ -6,19 +6,19 @@ Android のホーム画面から音楽アプリを操作するウィジェット
 
 ## 配布先とアプリ識別子
 
-| 区分 | リポジトリ | 公開状態 | applicationId |
-|---|---|---|---|
-| 開発用β版 | [`Uraaaaan/apple-music-oneui-widget`](https://github.com/Uraaaaan/apple-music-oneui-widget) | Private | `com.uraaaaan.applemusicwidget` |
-| 一般公開版 | [`Uraaaaan/music-widget`](https://github.com/Uraaaaan/music-widget) | Public | `com.musicwidget.app` |
+| 項目 | 内容 |
+|---|---|
+| 配布元 | [`Uraaaaan/music-widget`](https://github.com/Uraaaaan/music-widget)（GitHub Releases） |
+| applicationId | `com.musicwidget.app` |
 
-β版と公開版では `applicationId` が異なります。APKを配布・インストールする際は、対象の配布系統を確認してください。公開版の更新確認先は [Uraaaaan/music-widget](https://github.com/Uraaaaan/music-widget) です。
+APKは [Uraaaaan/music-widget](https://github.com/Uraaaaan/music-widget) のGitHub Releasesから配布しています。更新の確認先も同じリポジトリです。
 
 - **対象バージョン**: `v3.2`
 - **versionName**: `3.2`
 - **versionCode**: `52`
 - **署名証明書**: 既存の署名鍵（証明書のCN: `Uraaaaan-629`）を維持します。
 
-公開版では、v3.2を最低対応バージョンとする強制アップデートを予定しています。公開版のRelease本文に `[必須]` および `[min: 3.2]` を指定し、v3.1.4以下の利用者に更新を求めます。この設定は公開版に対するもので、Privateのβ版とは区別します。
+v3.2を最低対応バージョンとする強制アップデートを適用しています。Release本文に `[必須]` および `[min: 3.2]` を指定し、v3.1.4以下の利用者に更新を求めます。
 
 ---
 
@@ -92,12 +92,12 @@ LRCLIB側の利用条件および情報の取り扱いについては、[LRCLIB]
 
 ### 更新のお知らせ
 
-GitHub Releasesの最新情報を確認し、新しいバージョンが公開された場合にアプリ内表示や通知で知らせます。公開版の更新確認先は <https://github.com/Uraaaaan/music-widget> です。
+GitHub Releasesの最新情報を確認し、新しいバージョンが公開された場合にアプリ内表示や通知で知らせます。更新確認先は <https://github.com/Uraaaaan/music-widget> です。
 
 - APKを自動ダウンロード・自動インストールする機能はありません。
 - 通知は同じリリースタグにつき原則1回です。
 - Android 13以降で通知によるお知らせを受け取るには、通知権限が必要です。
-- 公開版ではv3.2未満を対象に強制アップデートを設定する方針です。対象バージョン・適用条件は公開版Releaseの設定に従います。
+- v3.2未満を対象に強制アップデートを設定しています。対象バージョン・適用条件はReleaseの設定に従います。
 - 更新確認に失敗しても、ウィジェットや音楽再生操作は継続します。
 
 ### クラッシュ診断情報
@@ -118,8 +118,7 @@ GitHub Releasesの最新情報を確認し、新しいバージョンが公開�
 | 最低Androidバージョン | Android 8.0（API 26） |
 | compileSdk | 36 |
 | targetSdk | 35 |
-| 開発用β版applicationId | `com.uraaaaan.applemusicwidget` |
-| 一般公開版applicationId | `com.musicwidget.app` |
+| applicationId | `com.musicwidget.app` |
 | 音楽情報の取得 | 通知へのアクセス／MediaSession |
 | ネットワーク | LRCLIBの歌詞取得、GitHub Releasesの更新確認 |
 
@@ -286,7 +285,7 @@ LRCLIBのApp IDを設定する場合は、Gradle設定の `LRCLIB_APP_ID` に指
 │   ├── build.gradle.kts
 │   └── src/main/
 │       ├── AndroidManifest.xml
-│       ├── java/com/uraaaaan/applemusicwidget/
+│       ├── java/com/musicwidget/app/
 │       └── res/
 ├── gradle/wrapper/
 ├── THIRD_PARTY_NOTICES.md
