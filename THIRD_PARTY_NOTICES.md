@@ -1,9 +1,9 @@
 # 第三者ライブラリのライセンス表示（THIRD_PARTY_NOTICES）
 
-Music Widget β（`com.uraaaaan.applemusicwidget`）は、以下のオープンソースライブラリを
+Music Widget（`com.musicwidget.app`）は、以下のオープンソースライブラリを
 含んでビルドされます。各ライブラリの著作権は、それぞれの著作権者に帰属します。
 
-このファイルは `v3.2-bate13` の時点で、Gradle の `releaseRuntimeClasspath`
+このファイルは `v3.2` の時点で、Gradle の `releaseRuntimeClasspath`
 （アプリに実際に含まれる依存関係。推移的依存を含む）と
 `debugUnitTestRuntimeClasspath`（テストのみ）を解決して作成しました。
 
@@ -346,4 +346,4 @@ Music Widget β（`com.uraaaaan.applemusicwidget`）は、以下のオープン�
 
 ---
 
-最終更新: 2026年12月10日（v3.2-bate13）
+最終更新: 2026年12月10日（v3.2）

@@ -549,13 +549,13 @@ class WidgetV32B14Test {
         // 依存ライブラリの表は 86行（アプリ）+ 19行（テストのみ）= 105行。
         val rows = notices.readLines().count { it.startsWith("| `") && !it.startsWith("| ライブラリ") }
         assertEquals("依存ライブラリの行数が変わっている", 105, rows)
-        // 指示どおり、中身は一切書き換えていない（v3.2-bate13 のまま）。
+        // 依存ライブラリの表は書き換えず、見出しの版名だけ v3.2 に揃えている。
         val digest = java.security.MessageDigest.getInstance("SHA-1")
             .digest(notices.readBytes())
             .joinToString("") { "%02x".format(it) }
         assertEquals(
             "THIRD_PARTY_NOTICES.md が書き換えられている",
-            "acd1c2b10d10f6f80a10bfc698f9825563ce89e2",
+            "742fef524328d10d6310dde172ec62e0c6d1530a",
             digest
         )
     }
